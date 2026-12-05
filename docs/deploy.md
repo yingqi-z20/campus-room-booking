@@ -55,7 +55,7 @@ docker save rooms:1.0.0 | gzip | ssh user@server 'gunzip | docker load'
 
 数据库和 Caddy 的镜像也可以这样传；或者在 `.env` 里把 `POSTGRES_IMAGE`、`CADDY_IMAGE` 换成镜像站的地址（如 `public.ecr.aws/docker/library/postgres:18`）。服务器上的 Docker 需要 sudo 时，命令里写 `sudo docker load`。
 
-镜像标签用版本号或日期（如 `rooms:1.0.0`、`rooms:2026.12.04`），不要只用 `latest`：回滚时要知道换回哪一个。`.gitlab-ci.yml` 也会在打标签和默认分支上构建镜像，推送到项目的容器镜像库；服务器 `docker login` 后，把 `ROOMS_IMAGE` 设为那里的地址即可。
+镜像标签用版本号或日期（如 `rooms:1.0.0`、`rooms:2026.12.04`），不要只用 `latest`：回滚时要知道换回哪一个。`.gitlab-ci.yml` 在打标签和默认分支的流水线里有一个默认不跑的手动任务 `build-image`，点运行后构建镜像并推送到项目的容器镜像库（需要能跑 Docker-in-Docker 的特权 Runner）；服务器 `docker login` 后，把 `ROOMS_IMAGE` 设为那里的地址即可。
 
 ## 部署目录
 
