@@ -5,7 +5,7 @@
 # 容器镜像库（标签为 Git 标签名，或提交的短哈希；默认分支另打 latest）。
 #
 # 拉不到 Docker Hub 的 Runner：在 CI/CD 变量里把 REGISTRY 设为镜像站，
-# 如 public.ecr.aws/docker/library。image 任务需要能跑 Docker-in-Docker 的 Runner（privileged）。
+# 如 public.ecr.aws/docker/library。build-image 任务需要能跑 Docker-in-Docker 的 Runner（privileged）。
 
 stages: [check, e2e, image]
 
@@ -65,7 +65,7 @@ e2e:
     expire_in: 1 week
     paths: [playwright-report/, test-results/]
 
-image:
+build-image:
   stage: image
   image: ${REGISTRY}/docker:29
   services:
