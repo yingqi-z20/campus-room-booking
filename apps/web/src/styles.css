@@ -1,0 +1,132 @@
+@import 'tailwindcss';
+
+/*
+ * `dark:` follows the look the page applies (src/lib/theme.ts), which may differ from the system
+ * setting; screens only, like the dark values below.
+ */
+@custom-variant dark {
+  @media screen {
+    &:where([data-theme='dark'], [data-theme='dark'] *) {
+      @slot;
+    }
+  }
+}
+
+/*
+ * Colours by role, in Tsinghua purple (清华紫, RGB 102 8 116). Pages use only these names;
+ * the dark values further down redefine the same names. test/theme.test.ts checks that both
+ * sets cover the same names and that the pairs the pages use stay readable.
+ */
+@theme {
+  --color-ink: #281e29;
+  --color-muted: #6b5c6d;
+  --color-faint: #948795;
+  --color-line: #e4dde5;
+  --color-line-strong: #cabecc;
+  --color-brand: #660874;
+  --color-brand-deep: #4a0655;
+  --color-brand-soft: #ecd8ef;
+  --color-pale: #f6ecf8;
+  --color-paper: #faf6fa;
+  --color-surface: #ffffff;
+  /* Text and icons on a solid brand or danger fill. */
+  --color-on-brand: #ffffff;
+  --color-on-danger: #ffffff;
+  --color-warm: #ad753b;
+  --color-warm-soft: #f6ead9;
+  --color-warm-ink: #6f461b;
+  --color-danger: #9c3531;
+  --color-danger-soft: #f7e3e1;
+  --color-info: #2c5f8a;
+  --color-info-soft: #e2edf6;
+  --color-focus: #ab5bb8;
+  /* Behind dialogs. */
+  --color-scrim: rgb(40 30 41 / 0.4);
+  --font-sans:
+    Inter, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui,
+    sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+
+/*
+ * Dark: every name keeps its role. Paper is the page and the darkest, surface (cards) a step
+ * lighter, ink the lightest; "deep" and "on-" still mean more contrast, so brand-deep is lighter
+ * than brand and solid fills carry dark text. Screens only: a printout uses the light values.
+ */
+@media screen {
+  :root[data-theme='dark'] {
+    color-scheme: dark;
+    --color-ink: #ede7ee;
+    --color-muted: #bbaebd;
+    --color-faint: #877c89;
+    --color-line: #342c35;
+    --color-line-strong: #504552;
+    --color-brand: #d696e1;
+    --color-brand-deep: #eabdf1;
+    --color-brand-soft: #47294c;
+    --color-pale: #331f36;
+    --color-paper: #110d11;
+    --color-surface: #1b151c;
+    --color-on-brand: #220b26;
+    --color-on-danger: #250e0d;
+    --color-warm: #e5ab66;
+    --color-warm-soft: #342410;
+    --color-warm-ink: #f2ce9d;
+    --color-danger: #eb827b;
+    --color-danger-soft: #3d1d1b;
+    --color-info: #86bae7;
+    --color-info-soft: #132737;
+    --color-focus: #d38cdf;
+    --color-scrim: rgb(0 0 0 / 0.6);
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    color: var(--color-ink);
+    background: var(--color-paper);
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+  body {
+    min-height: 100dvh;
+    font-family: var(--font-sans);
+    font-feature-settings: 'tnum' 1;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+  button:not(:disabled),
+  [role='button']:not([aria-disabled='true']) {
+    cursor: pointer;
+  }
+  ::selection {
+    background: var(--color-brand-soft);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}
+
+/* Diagonal stripes for times that are taken. */
+@utility hatch {
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 5px,
+    color-mix(in oklab, var(--color-ink) 7%, transparent) 5px 10px
+  );
+}

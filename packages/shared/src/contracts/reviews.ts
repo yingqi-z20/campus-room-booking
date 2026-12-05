@@ -1,0 +1,79 @@
+import { z } from 'zod';
+import { BookingRoom } from './bookings.ts';
+import {
+  CursorQuery,
+  cursorPageOf,
+  Day,
+  Id,
+  Instant,
+  LongText,
+  Minute,
+  OptionalText,
+  PageQuery,
+  pageOf,
+  QueryBool,
+} from './common.ts';
+import { Person } from './rooms.ts';
+
+export const Score = z.number().int().min(1).max(5);
+
+/** Reviews are anonymous to other users; the body may be empty. */
+export const ReviewInput = z.object({
+  score: Score,
+  body: LongText(1000).default(''),
+});
+export type ReviewInput = z.input<typeof ReviewInput>;
+
+/** A room's public reviews: no names. */
+export const PublicReview = z.object({
+  score: Score,
+  body: z.string(),
+  createdAt: Instant,
+  /** The reviewer is the viewer. */
+  mine: z.boolean(),
+});
+export type PublicReview = z.infer<typeof PublicReview>;
+
+export const RoomReviews = cursorPageOf(PublicReview).extend({
+  average: z.number().nullable(),
+  count: z.number().int(),
+  /** Number of visible reviews per score, index 0 = 1 star. */
+  histogram: z.array(z.number().int()).length(5),
+});
+export type RoomReviews = z.infer<typeof RoomReviews>;
+export const RoomReviewQuery = CursorQuery;
+
+/** For managers of the room: with the reviewer and moderation state. */
+export const AdminReview = z.object({
+  bookingId: Id,
+  room: BookingRoom,
+  day: Day,
+  start: Minute,
+  end: Minute,
+  reviewer: Person,
+  score: Score,
+  body: z.string(),
+  hidden: z.boolean(),
+  /** The session was recorded as a no-show: the review is not shown or counted (until corrected). */
+  noShow: z.boolean(),
+  moderation: z
+    .object({ note: z.string().nullable(), by: Person.nullable(), at: Instant })
+    .nullable(),
+  createdAt: Instant,
+  updatedAt: Instant,
+});
+export type AdminReview = z.infer<typeof AdminReview>;
+
+export const AdminReviewQuery = PageQuery.extend({
+  roomId: Id.optional(),
+  hidden: QueryBool.optional(),
+  maxScore: z.coerce.number().int().min(1).max(5).optional(),
+});
+export const AdminReviewPage = pageOf(AdminReview);
+export type AdminReviewPage = z.infer<typeof AdminReviewPage>;
+
+export const ModerateRequest = z.object({
+  hidden: z.boolean(),
+  note: OptionalText(500),
+});
+export type ModerateRequest = z.input<typeof ModerateRequest>;

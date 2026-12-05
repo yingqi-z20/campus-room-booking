@@ -1,0 +1,484 @@
+import type {
+  AdminRoomDetail,
+  ImportPreview,
+  ImportResult,
+  UserPage,
+} from '@rooms/shared/contracts';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { sql } from '../src/db/client.ts';
+import { uuidv7 } from '../src/lib/ids.ts';
+import { API, errorCode, multipart, signIn, type SignedIn, type TestApp } from './support/app.ts';
+import { seedRoom } from './support/fixtures.ts';
+import { createBookingApp, createWorld, TODAY, WEEKDAYS, type World } from './support/world.ts';
+
+let t: TestApp;
+let w: World;
+let codes: { campus: string; building: string; department: string };
+
+function must<T>(value: T | null | undefined): T {
+  if (value === null || value === undefined) throw new Error('missing value');
+  return value;
+}
+
+beforeAll(async () => {
+  t = await createBookingApp();
+  w = await createWorld(t);
+  codes = must(
+    await t.ctx.db.one<typeof codes>(sql`
+      select (select code from campuses where id = ${w.catalog.campusId}) as campus,
+             (select code from buildings where id = ${w.catalog.buildingId}) as building,
+             (select code from departments where id = ${w.catalog.departmentId}) as department`),
+  );
+});
+afterAll(async () => {
+  await t.close();
+});
+
+const csv = (rows: string[][], delimiter = ',') =>
+  Buffer.from(rows.map((r) => r.join(delimiter)).join('\r\n'), 'utf8');
+
+let gbkTable: Map<string, Buffer> | undefined;
+
+/** Encodes text as GBK, the way spreadsheet programs on Chinese systems save CSV files. */
+function gbk(text: string): Buffer {
+  if (!gbkTable) {
+    const table = new Map<string, Buffer>();
+    const decoder = new TextDecoder('gb18030');
+    for (let hi = 0x81; hi <= 0xfe; hi++) {
+      for (let lo = 0x40; lo <= 0xfe; lo++) {
+        if (lo === 0x7f) continue;
+        const ch = decoder.decode(Uint8Array.of(hi, lo));
+        if (ch.length === 1 && !table.has(ch)) table.set(ch, Buffer.from([hi, lo]));
+      }
+    }
+    gbkTable = table;
+  }
+  const table = gbkTable;
+  return Buffer.concat(
+    [...text].map((c) => (c.charCodeAt(0) < 0x80 ? Buffer.from(c) : must(table.get(c)))),
+  );
+}
+
+function upload(
+  who: SignedIn,
+  kind: 'users' | 'rooms',
+  step: 'preview' | 'apply',
+  file: Buffer,
+  token = '',
+) {
+  const body = multipart('text/csv', file, `${kind}.csv`);
+  const query = step === 'apply' ? `?token=${encodeURIComponent(token || 'none')}` : '';
+  return who.client.post(`${API}/admin/import/${kind}/${step}${query}`, body.payload, body.headers);
+}
+
+async function previewOk(who: SignedIn, kind: 'users' | 'rooms', file: Buffer) {
+  const res = await upload(who, kind, 'preview', file);
+  expect(res.statusCode, res.body).toBe(200);
+  return res.json<ImportPreview>();
+}
+
+async function applyOk(who: SignedIn, kind: 'users' | 'rooms', file: Buffer, token: string) {
+  const res = await upload(who, kind, 'apply', file, token);
+  expect(res.statusCode, res.body).toBe(200);
+  return res.json<ImportResult>();
+}
+
+describe('importing people', () => {
+  it('reads GBK files with Chinese headers and applies the previewed changes', async () => {
+    const file = gbk(
+      [
+        '用户名,姓名,邮箱,院系,备注',
+        `Wang.Wu,王五,wangwu@example.edu,${codes.department},新同事`,
+        'zhao.liu,赵六,,工程学院,',
+      ].join('\r\n'),
+    );
+    const p = await previewOk(w.school, 'users', file);
+    expect(p).toMatchObject({
+      kind: 'users',
+      columns: ['username', 'name', 'email', 'department'],
+      ignored: ['备注'],
+      problems: [],
+      counts: { create: 2, update: 0, unchanged: 0, error: 0 },
+    });
+    expect(p.rows).toEqual([
+      {
+        line: 2,
+        key: 'Wang.Wu',
+        action: 'create',
+        changes: ['username', 'name', 'email', 'department'],
+        issues: [],
+      },
+      {
+        line: 3,
+        key: 'zhao.liu',
+        action: 'create',
+        changes: ['username', 'name', 'department'],
+        issues: [],
+      },
+    ]);
+    expect(await applyOk(w.school, 'users', file, must(p.token))).toEqual({
+      created: 2,
+      updated: 0,
+      unchanged: 0,
+    });
+    const found = (await w.school.client.get(`${API}/admin/users?q=wang.wu`)).json<UserPage>();
+    expect(found.items).toMatchObject([
+      {
+        username: 'wang.wu',
+        name: '王五',
+        email: 'wangwu@example.edu',
+        source: 'import',
+        department: { id: w.catalog.departmentId },
+      },
+    ]);
+
+    // Tab-separated, English headers; empty cells keep what is there.
+    const update = csv(
+      [
+        ['username', 'name', 'e-mail', '手机'],
+        ['wang.wu', '王五', 'wangwu2@example.edu', '138 0000  0001'],
+        ['ZHAO.LIU', '赵六', '', ''],
+      ],
+      '\t',
+    );
+    const second = await previewOk(w.school, 'users', update);
+    expect(second.columns).toEqual(['username', 'name', 'email', 'phone']);
+    expect(second.rows.map((r) => [r.action, r.changes])).toEqual([
+      ['update', ['email', 'phone']],
+      ['unchanged', []],
+    ]);
+    expect(await applyOk(w.school, 'users', update, must(second.token))).toEqual({
+      created: 0,
+      updated: 1,
+      unchanged: 1,
+    });
+    const audit = await t.ctx.db.query<{ action: string; data: { source?: string } }>(sql`
+      select action, data from audit_log where action like 'user.%' or action like 'import.%'
+      order by id`);
+    expect(audit.map((a) => a.action)).toEqual([
+      'user.create',
+      'user.create',
+      'import.users',
+      'user.update',
+      'import.users',
+    ]);
+    expect(audit[3]?.data.source).toBe('import');
+    const phone = await t.ctx.db.one<{ phone: string | null }>(
+      sql`select phone from users where username = 'wang.wu'`,
+    );
+    expect(phone?.phone).toBe('138 0000 0001');
+  });
+
+  it('reports problems per row and refuses to apply files with any', async () => {
+    const file = csv([
+      ['username', 'name', 'email', 'department', 'phone'],
+      ['bad name', '甲', '', '', ''],
+      ['dup', '乙', '', '', ''],
+      ['DUP', '丙', '', '', ''],
+      ['newbie', '', '', '', ''],
+      ['mailer', '丁', 'not-mail', '', ''],
+      ['dept', '戊', '', '不存在的学院', ''],
+      ['', '己', '', '', ''],
+      ['caller', '庚', '', '', 'call me'],
+    ]);
+    const p = await previewOk(w.school, 'users', file);
+    expect(p.token).toBeNull();
+    expect(p.counts).toEqual({ create: 1, update: 0, unchanged: 0, error: 7 });
+    expect(p.rows.map((r) => [r.line, r.issues])).toEqual([
+      [2, [{ code: 'INVALID', column: 'username', value: 'bad name' }]],
+      [3, []],
+      [4, [{ code: 'DUPLICATE_ROW', column: 'username', value: '3' }]],
+      [5, [{ code: 'REQUIRED', column: 'name', value: null }]],
+      [6, [{ code: 'INVALID', column: 'email', value: 'not-mail' }]],
+      [7, [{ code: 'UNKNOWN', column: 'department', value: '不存在的学院' }]],
+      [8, [{ code: 'REQUIRED', column: 'username', value: null }]],
+      [9, [{ code: 'INVALID', column: 'phone', value: 'call me' }]],
+    ]);
+    const res = await upload(w.school, 'users', 'apply', file, 'x');
+    expect(errorCode(res)).toBe('IMPORT_INVALID');
+    expect(res.json<{ error: { params: { count: number } } }>().error.params.count).toBe(7);
+    const created = await t.ctx.db.one<{ n: number }>(sql`
+      select count(*)::int as n from users where username = 'dup'`);
+    expect(created?.n).toBe(0);
+  });
+
+  it('reports problems with the file as a whole', async () => {
+    const problems = async (file: Buffer) =>
+      (await previewOk(w.school, 'users', file)).problems.map((p) => [p.code, p.column, p.value]);
+    expect(
+      await problems(
+        csv([
+          ['name', 'email'],
+          ['甲', 'a@example.edu'],
+        ]),
+      ),
+    ).toEqual([['MISSING_COLUMN', 'username', null]]);
+    expect(await problems(csv([['用户名*', '姓名（必填）']]))).toEqual([
+      ['EMPTY_FILE', null, null],
+    ]);
+    expect(
+      await problems(
+        csv([
+          ['username', '用户名'],
+          ['a', 'b'],
+        ]),
+      ),
+    ).toEqual([['DUPLICATE_COLUMN', 'username', null]]);
+    expect(await problems(Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00, 0x08]))).toEqual([
+      ['UNREADABLE', null, null],
+    ]);
+    expect(await problems(Buffer.from('username,name\n"abc,def'))).toEqual([
+      ['UNREADABLE', null, null],
+    ]);
+    const many = [['username'], ...Array.from({ length: 5001 }, (_, i) => [`u${i}`])];
+    expect(await problems(csv(many))).toEqual([['TOO_MANY_ROWS', null, '5000']]);
+
+    // Files above the JSON body limit are fine (multipart has its own limit).
+    const big = csv([
+      ['username', 'name', 'note'],
+      ['big.file', '大文件', 'x'.repeat(2_000_000)],
+    ]);
+    expect((await previewOk(w.school, 'users', big)).counts.create).toBe(1);
+
+    const json = await w.school.client.post(`${API}/admin/import/users/preview`, { csv: 'x' });
+    expect(errorCode(json)).toBe('UNSUPPORTED_MEDIA_TYPE');
+    const deptAdmin = await signIn(t, { adminOf: [w.catalog.departmentId] });
+    const file = csv([
+      ['username', 'name'],
+      ['someone', '某人'],
+    ]);
+    expect(errorCode(await upload(deptAdmin, 'users', 'preview', file))).toBe('FORBIDDEN');
+  });
+
+  it('asks for a new preview when the data changed in between', async () => {
+    const file = csv([
+      ['username', 'name'],
+      ['late.comer', '迟到者'],
+    ]);
+    const p = await previewOk(w.school, 'users', file);
+    const res = await w.school.client.post(`${API}/admin/users`, {
+      username: 'late.comer',
+      name: '先到者',
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    expect(errorCode(await upload(w.school, 'users', 'apply', file, must(p.token)))).toBe(
+      'STALE_PLAN',
+    );
+    const again = await previewOk(w.school, 'users', file);
+    expect(again.rows[0]).toMatchObject({ action: 'update', changes: ['name'] });
+  });
+});
+
+describe('importing rooms', () => {
+  it('only checks the department of the exact room code when case variants exist', async () => {
+    const other = uuidv7();
+    await t.ctx.db.query(
+      sql`insert into departments (id, code, name) values (${other}, 'math', '数学系')`,
+    );
+    await w.room({ code: 'Case-101', name: '本院房间' });
+    await w.room({ code: 'case-101', departmentId: other });
+    const admin = await signIn(t, { adminOf: [w.catalog.departmentId] });
+    const file = csv([
+      ['code', 'name'],
+      ['Case-101', '本院房间'],
+    ]);
+    const preview = await previewOk(admin, 'rooms', file);
+    expect(await applyOk(admin, 'rooms', file, must(preview.token))).toEqual({
+      unchanged: 1,
+      updated: 0,
+      created: 0,
+    });
+  });
+
+  it('creates rooms with defaults and the template, and updates existing ones', async () => {
+    for (const [code, name, nameEn] of [
+      ['projector', '投影仪', 'Projector'],
+      ['whiteboard', '白板', 'Whiteboard'],
+    ] as const) {
+      const res = await w.school.client.post(`${API}/admin/catalog/tags`, { code, name, nameEn });
+      expect(res.statusCode, res.body).toBe(200);
+    }
+    const existing = await w.room({ name: '旧名称', capacity: 20 });
+    const existingCode = must(
+      await t.ctx.db.one<{ code: string }>(sql`select code from rooms where id = ${existing}`),
+    ).code;
+    const file = csv([
+      [
+        '编号',
+        '名称*',
+        '英文名称',
+        '校区',
+        '楼宇',
+        '院系',
+        '楼层',
+        '容量（人）',
+        '标签',
+        '作息模板',
+      ],
+      [
+        'IMP-101',
+        '导入研讨室',
+        'Imported Seminar Room',
+        codes.campus,
+        codes.building,
+        codes.department,
+        '2F',
+        '16',
+        '投影仪|whiteboard',
+        '标准作息',
+      ],
+      [existingCode.toLowerCase(), '新名称', '', '', '', '', '', '24', '', ''],
+    ]);
+    const p = await previewOk(w.school, 'rooms', file);
+    expect(p.problems).toEqual([]);
+    expect(p.rows.map((r) => [r.action, r.changes, r.issues])).toEqual([
+      [
+        'create',
+        [
+          'code',
+          'name',
+          'nameEn',
+          'campus',
+          'building',
+          'department',
+          'floor',
+          'capacity',
+          'tags',
+          'template',
+        ],
+        [],
+      ],
+      ['update', ['name', 'capacity'], []],
+    ]);
+    expect(await applyOk(w.school, 'rooms', file, must(p.token))).toEqual({
+      created: 1,
+      updated: 1,
+      unchanged: 0,
+    });
+
+    const id = must(
+      await t.ctx.db.one<{ id: string }>(sql`select id from rooms where code = 'IMP-101'`),
+    ).id;
+    const room = (await w.school.client.get(`${API}/admin/rooms/${id}`)).json<AdminRoomDetail>();
+    expect(room).toMatchObject({
+      code: 'IMP-101',
+      name: '导入研讨室',
+      nameEn: 'Imported Seminar Room',
+      floor: '2F',
+      capacity: 16,
+      enabled: true,
+      revision: 1,
+      assignments: [{ effectiveFrom: TODAY, template: { id: w.templateId } }],
+    });
+    expect(room.tags.map((tag) => tag.name).sort()).toEqual(['投影仪', '白板'].sort());
+    const updated = (
+      await w.school.client.get(`${API}/admin/rooms/${existing}`)
+    ).json<AdminRoomDetail>();
+    expect(updated).toMatchObject({
+      code: existingCode,
+      name: '新名称',
+      capacity: 24,
+      revision: 2,
+    });
+    const audit = await t.ctx.db.query<{ action: string }>(sql`
+      select action from audit_log where data->>'source' = 'import' and action like 'room.%'
+      order by id`);
+    expect(audit.map((a) => a.action)).toEqual(['room.create', 'room.update']);
+
+    // The same file again changes nothing (the template only applies to new rooms).
+    const again = await previewOk(w.school, 'rooms', file);
+    expect(again.counts).toEqual({ create: 0, update: 0, unchanged: 2, error: 0 });
+    expect(await applyOk(w.school, 'rooms', file, must(again.token))).toEqual({
+      created: 0,
+      updated: 0,
+      unchanged: 2,
+    });
+  });
+
+  it('checks references, permissions and required values row by row', async () => {
+    const other = uuidv7();
+    await t.ctx.db.query(sql`
+      insert into departments (id, code, name) values (${other}, 'sci', '理学院')`);
+    await t.ctx.db.query(sql`
+      insert into campuses (id, code, name) values (${uuidv7()}, 'south', '南校区')`);
+    const template = await w.school.client.post(`${API}/admin/templates`, {
+      name: '理学院作息',
+      departmentId: other,
+      weekly: WEEKDAYS,
+    });
+    expect(template.statusCode, template.body).toBe(200);
+    const foreign = await seedRoom(t.ctx.db, { ...w.catalog, departmentId: other });
+    const foreignCode = must(
+      await t.ctx.db.one<{ code: string }>(sql`select code from rooms where id = ${foreign}`),
+    ).code;
+    const deptAdmin = await signIn(t, { adminOf: [w.catalog.departmentId] });
+    const { building, department } = codes;
+    const header = [
+      'code',
+      'name',
+      'campus',
+      'building',
+      'department',
+      'capacity',
+      'tags',
+      'template',
+    ];
+    const file = csv([
+      header,
+      ['NEW-1', '甲', '', building, 'sci', '10', '', '标准作息'],
+      ['NEW-2', '乙', '', building, department, '10', '', '理学院作息'],
+      ['NEW-3', '丙', 'south', building, department, '10', '', '标准作息'],
+      ['NEW-4', '丁', '', building, department, 'many', '', '标准作息'],
+      ['NEW-5', '', '', '', department, '', '', ''],
+      ['NEW-6', '戊', '', building, department, '10', '激光笔', '标准作息'],
+      [foreignCode, '外院房间', '', '', '', '', '', ''],
+      ['NEW-7', '己', '', building, department, '10', '', '标准作息'],
+    ]);
+    const p = await previewOk(deptAdmin, 'rooms', file);
+    expect(p.token).toBeNull();
+    expect(p.rows.map((r) => [r.key, r.action, r.issues.map((i) => [i.code, i.column])])).toEqual([
+      ['NEW-1', 'error', [['FORBIDDEN', 'department']]],
+      ['NEW-2', 'error', [['NOT_APPLICABLE', 'template']]],
+      ['NEW-3', 'error', [['MISMATCH', 'building']]],
+      ['NEW-4', 'error', [['INVALID', 'capacity']]],
+      [
+        'NEW-5',
+        'error',
+        [
+          ['REQUIRED', 'template'],
+          ['REQUIRED', 'name'],
+          ['REQUIRED', 'building'],
+          ['REQUIRED', 'capacity'],
+        ],
+      ],
+      ['NEW-6', 'error', [['UNKNOWN', 'tags']]],
+      [foreignCode, 'error', [['FORBIDDEN', 'code']]],
+      ['NEW-7', 'create', []],
+    ]);
+    expect(errorCode(await upload(deptAdmin, 'rooms', 'apply', file, 'x'))).toBe('IMPORT_INVALID');
+    // University administrators may import rooms of any department.
+    const school = await previewOk(w.school, 'rooms', file);
+    expect(school.rows[0]?.action).toBe('create');
+    expect(school.rows[6]).toMatchObject({ action: 'update', changes: ['name'] });
+
+    const user = await signIn(t);
+    expect(errorCode(await upload(user, 'rooms', 'preview', file))).toBe('FORBIDDEN');
+  });
+
+  it('offers blank files with the column names', async () => {
+    const rooms = await w.school.client.get(`${API}/admin/import/rooms/template.csv`);
+    expect(rooms.statusCode).toBe(200);
+    expect(rooms.headers['content-type']).toContain('text/csv');
+    expect(rooms.body).toBe(
+      '﻿编号,名称,英文名称,校区,楼宇,院系,楼层,容量,简介,标签,开放时段模板\r\n',
+    );
+    const users = await w.school.client.get(`${API}/admin/import/users/template.csv`);
+    expect(users.body).toBe('﻿账号,姓名,邮箱,电话,院系\r\n');
+    const p = await previewOk(w.school, 'rooms', Buffer.from(rooms.rawPayload));
+    expect(p.problems.map((x) => x.code)).toEqual(['EMPTY_FILE']);
+    const deptAdmin = await signIn(t, { adminOf: [w.catalog.departmentId] });
+    expect(errorCode(await deptAdmin.client.get(`${API}/admin/import/users/template.csv`))).toBe(
+      'FORBIDDEN',
+    );
+  });
+});

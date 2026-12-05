@@ -1,0 +1,166 @@
+# 空间预约系统 · Docker Compose（生产环境与测试站共用）
+#
+# 把本文件和 .env 放在同一个部署目录。.env 的模板是 env.example，权限设为 600。
+# 完整步骤见 docs/deploy.md。
+#
+#   docker compose up -d                       # db、migrate（一次性）、api、worker
+#   docker compose --profile edge up -d        # 另起 Caddy：自动 HTTPS，占用 80/443
+#   docker compose --profile dev-idp up -d     # 另起模拟身份源（仅测试站，切勿用于生产）
+#   docker compose run --rm migrate node src/cli.ts admin:create <用户名>
+#
+# 默认资源按 2 核、8 GiB 的服务器设定；机器更小时在 .env 里调低 *_MEMORY、*_HEAP_MB
+# 和 DB_*（变量说明见 docs/deploy.md 的“资源调整”）。
+name: rooms
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: '5' }
+
+# 应用容器的共同设置。.env 整体传给应用；DATABASE_URL 由数据库口令拼出。
+x-app: &app
+  image: ${ROOMS_IMAGE:-rooms:latest}
+  env_file: .env
+  volumes:
+    - uploads:/data
+  restart: unless-stopped
+  logging: *logging
+
+# 数据库口令只用字母和数字（如 openssl rand -hex 24），否则要做 URL 编码。
+x-database-url: &database-url
+  DATABASE_URL: postgres://rooms:${POSTGRES_PASSWORD:?在 .env 里设置 POSTGRES_PASSWORD}@db:5432/rooms
+
+services:
+  db:
+    image: ${POSTGRES_IMAGE:-postgres:18}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rooms
+      POSTGRES_DB: rooms
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?在 .env 里设置 POSTGRES_PASSWORD}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${DB_SHARED_BUFFERS:-1GB}
+      - -c
+      - effective_cache_size=${DB_EFFECTIVE_CACHE_SIZE:-3GB}
+      - -c
+      - work_mem=${DB_WORK_MEM:-16MB}
+      - -c
+      - maintenance_work_mem=${DB_MAINTENANCE_WORK_MEM:-256MB}
+      - -c
+      - max_connections=${DB_MAX_CONNECTIONS:-60}
+    volumes:
+      - db:/var/lib/postgresql
+    shm_size: 256mb
+    mem_limit: ${DB_MEMORY:-3g}
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U rooms -d rooms -q]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+      start_interval: 1s
+    # 留时间做关机检查点，免得下次启动走崩溃恢复。
+    stop_grace_period: 60s
+    logging: *logging
+
+  # 每次 up 时应用待执行的迁移，完成后退出；api 和 worker 等它成功后才启动。
+  migrate:
+    <<: *app
+    command: [node, src/cli.ts, migrate]
+    restart: 'no'
+    environment:
+      <<: *database-url
+    depends_on:
+      db: { condition: service_healthy }
+    mem_limit: ${MIGRATE_MEMORY:-768m}
+
+  api:
+    <<: *app
+    environment:
+      <<: *database-url
+      NODE_OPTIONS: --max-old-space-size=${API_HEAP_MB:-512}
+    ports:
+      # 只给本机的反向代理用；Caddy（edge）走容器网络，不需要这个端口。
+      - ${API_PUBLISH:-127.0.0.1:3000}:3000
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      # 用 bash 直接请求 /readyz：不在内存限制里再起一个 Node 进程（docs/capacity.md）。
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/3000 &&
+          printf 'GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          head -n 1 <&3 | grep -q ' 200 '
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 2s
+    mem_limit: ${API_MEMORY:-1g}
+    stop_grace_period: 20s
+
+  worker:
+    <<: *app
+    command: [node, src/worker.ts]
+    environment:
+      <<: *database-url
+      NODE_OPTIONS: --max-old-space-size=${WORKER_HEAP_MB:-256}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: [CMD, node, worker-health.mjs]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 5s
+    mem_limit: ${WORKER_MEMORY:-512m}
+    # 正在发送的邮件最多要两分钟才能收尾（src/worker.ts）。
+    stop_grace_period: 160s
+
+  # ---- 可选 ----------------------------------------------------------------------------
+
+  # 入口：自动申请证书，把整个站点转发给 api。已有 nginx 等反向代理时不用它。
+  caddy:
+    profiles: [edge]
+    image: ${CADDY_IMAGE:-caddy:2}
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+    ports:
+      - ${HTTP_PUBLISH:-80}:80
+      - ${HTTPS_PUBLISH:-443}:443
+      - ${HTTPS_PUBLISH:-443}:443/udp
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api: { condition: service_healthy }
+    mem_limit: 256m
+    logging: *logging
+
+  # 模拟统一身份认证：可选角色、无真实账号，只用于测试站。.env 里的 DEV_IDP_* 配置它。
+  dev-idp:
+    profiles: [dev-idp]
+    image: ${ROOMS_IMAGE:-rooms:latest}
+    command: [node, /app/tools/dev-idp/src/main.ts]
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DEV_IDP_HOST: 0.0.0.0
+      DEV_IDP_PORT: '3001'
+    ports:
+      - ${IDP_PUBLISH:-127.0.0.1:3001}:3001
+    mem_limit: ${IDP_MEMORY:-128m}
+    logging: *logging
+
+volumes:
+  db:
+  uploads:
+  caddy-data:
+  caddy-config:

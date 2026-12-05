@@ -1,0 +1,41 @@
+{
+  "name": "rooms",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "空间预约系统（Campus room booking）",
+  "type": "module",
+  "packageManager": "pnpm@11.28.8",
+  "engines": {
+    "node": ">=24.11"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @rooms/api --filter @rooms/web --filter @rooms/dev-idp run dev",
+    "build": "pnpm --filter @rooms/web run build",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "pnpm -r --parallel run typecheck && tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "e2e": "pnpm build && playwright test",
+    "db:generate": "pnpm --filter @rooms/api run db:generate",
+    "db:migrate": "pnpm --filter @rooms/api run cli migrate",
+    "db:seed-demo": "pnpm --filter @rooms/api run cli seed:demo",
+    "cli": "pnpm --filter @rooms/api run cli",
+    "capacity": "pnpm --filter @rooms/api run capacity"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^24.19.4",
+    "@types/pg": "^8.23.1",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
+    "pg": "^8.23.1",
+    "prettier": "^3.10.2",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}

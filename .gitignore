@@ -1,0 +1,18 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+data/
+/test-results/
+/playwright-report/
+/e2e/.screenshots/
+/deploy/out/
+# pnpm 的包缓存（GitLab CI 缓存在项目目录里）
+/.pnpm-store/
+.DS_Store
+.claude/settings.local.json
+.claude/launch.json
+/docs/operations.local.md

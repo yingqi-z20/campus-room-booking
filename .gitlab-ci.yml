@@ -1,0 +1,88 @@
+# 空间预约系统 · GitLab CI
+#
+# 每次推送：格式、lint、类型检查、单元与集成测试（Node 24 和 26，各配一个 PostgreSQL 18）。
+# 默认分支和标签：另跑端到端测试（Chromium，桌面与手机两套），并构建、推送镜像到本项目的
+# 容器镜像库（标签为 Git 标签名，或提交的短哈希；默认分支另打 latest）。
+#
+# 拉不到 Docker Hub 的 Runner：在 CI/CD 变量里把 REGISTRY 设为镜像站，
+# 如 public.ecr.aws/docker/library。image 任务需要能跑 Docker-in-Docker 的 Runner（privileged）。
+
+stages: [check, e2e, image]
+
+variables:
+  REGISTRY: docker.io/library
+  # 测试在这个库里建临时库 rooms_test_*，用完即删。
+  POSTGRES_HOST_AUTH_METHOD: trust
+  TEST_DATABASE_URL: postgres://postgres@postgres:5432/postgres
+
+default:
+  interruptible: true
+
+.pnpm:
+  cache:
+    key:
+      files: [pnpm-lock.yaml]
+    paths: [.pnpm-store]
+  before_script:
+    # package.json 的 packageManager 固定了 pnpm 版本。
+    - npm install --global "$(node -p 'require("./package.json").packageManager')"
+    - pnpm config set store-dir .pnpm-store
+    - pnpm install --frozen-lockfile
+
+check:
+  extends: .pnpm
+  stage: check
+  image: ${REGISTRY}/node:${NODE_VERSION}
+  parallel:
+    matrix:
+      - NODE_VERSION: ['24', '26']
+  services:
+    - name: ${REGISTRY}/postgres:18
+      alias: postgres
+  script:
+    - pnpm format:check
+    - pnpm lint
+    - pnpm typecheck
+    - pnpm test
+
+e2e:
+  extends: .pnpm
+  stage: e2e
+  image: ${REGISTRY}/node:24
+  rules:
+    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - when: manual
+      allow_failure: true
+  services:
+    - name: ${REGISTRY}/postgres:18
+      alias: postgres
+  script:
+    - pnpm exec playwright install --with-deps chromium
+    - pnpm e2e
+  artifacts:
+    when: on_failure
+    expire_in: 1 week
+    paths: [playwright-report/, test-results/]
+
+image:
+  stage: image
+  image: ${REGISTRY}/docker:29
+  services:
+    - name: ${REGISTRY}/docker:29-dind
+      alias: docker
+  variables:
+    DOCKER_TLS_CERTDIR: /certs
+  rules:
+    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - tag="${CI_COMMIT_TAG:-$CI_COMMIT_SHORT_SHA}"
+    - docker build --pull --build-arg REGISTRY="$REGISTRY" --tag "$CI_REGISTRY_IMAGE:$tag" .
+    - docker push "$CI_REGISTRY_IMAGE:$tag"
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
+        docker tag "$CI_REGISTRY_IMAGE:$tag" "$CI_REGISTRY_IMAGE:latest"
+        docker push "$CI_REGISTRY_IMAGE:latest"
+      fi

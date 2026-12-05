@@ -1,0 +1,6 @@
+pnpm-lock.yaml
+apps/api/migrations/meta/
+**/dist/
+coverage/
+playwright-report/
+test-results/

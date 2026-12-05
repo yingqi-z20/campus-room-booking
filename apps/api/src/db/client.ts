@@ -1,0 +1,210 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import { sql, type SQL } from 'drizzle-orm';
+import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import pg from 'pg';
+import { isInvariantViolation, mapDbError, pgCode, RETRYABLE } from './errors.ts';
+
+// Result types for hand-written SQL: dates stay ISO strings ("2026-09-07"), bigint
+// counts and numeric aggregates become numbers, timestamptz becomes Date (default).
+pg.types.setTypeParser(pg.types.builtins.DATE, (v: string) => v);
+pg.types.setTypeParser(pg.types.builtins.INT8, (v: string) => Number(v));
+pg.types.setTypeParser(pg.types.builtins.NUMERIC, (v: string) => Number(v));
+
+export const dialect = new PgDialect({ casing: 'snake_case' });
+export type Orm = NodePgDatabase;
+
+export interface DbLogger {
+  warn(obj: object, msg: string): void;
+  error(obj: object, msg: string): void;
+}
+
+export interface TxOptions {
+  /** lock_timeout; exceeding it yields 503 BUSY. Default 3 s (use 10 s for bulk admin work). */
+  lockTimeoutMs?: number;
+  statementTimeoutMs?: number;
+  /** Whole-transaction retries on deadlock / serialization failure. Default 2. */
+  retries?: number;
+  readOnly?: boolean;
+}
+
+export interface Queryable {
+  query<T extends object>(q: SQL): Promise<T[]>;
+  one<T extends object>(q: SQL): Promise<T | undefined>;
+}
+
+function compile(q: SQL): { text: string; values: unknown[] } {
+  const { sql: text, params } = dialect.sqlToQuery(q);
+  return { text, values: params };
+}
+
+/** A transaction on one connection; exposes both raw SQL and the Drizzle builder. */
+export class Tx implements Queryable {
+  readonly orm: Orm;
+  private clock: Date | undefined;
+  private readonly afterCommitHooks: (() => void)[] = [];
+
+  readonly client: pg.PoolClient;
+
+  constructor(client: pg.PoolClient) {
+    this.client = client;
+    this.orm = drizzle({ client, casing: 'snake_case' });
+  }
+
+  /**
+   * One connection runs one statement at a time: statements issued concurrently (for
+   * example with Promise.all) are queued here in call order.
+   */
+  private queue: Promise<unknown> = Promise.resolve();
+
+  private run<T extends object>(q: SQL): Promise<pg.QueryResult<T>> {
+    const query = compile(q);
+    const next = this.queue.then(
+      () => this.client.query<T>(query),
+      () => this.client.query<T>(query),
+    );
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+
+  async query<T extends object>(q: SQL): Promise<T[]> {
+    return (await this.run<T>(q)).rows;
+  }
+
+  async one<T extends object>(q: SQL): Promise<T | undefined> {
+    return (await this.run<T>(q)).rows[0];
+  }
+
+  /** Executes a statement and returns the affected row count. */
+  async exec(q: SQL): Promise<number> {
+    return (await this.run(q)).rowCount ?? 0;
+  }
+
+  /**
+   * The transaction's "now" (app_now()), read once. Call it after taking row locks so
+   * that time spent waiting for locks is not counted in the past.
+   */
+  async now(): Promise<Date> {
+    if (!this.clock) {
+      const row = await this.one<{ now: Date }>(sql`select app_now() as now`);
+      if (!row) throw new Error('app_now() returned no row');
+      this.clock = row.now;
+    }
+    return this.clock;
+  }
+
+  /** Runs after a successful COMMIT (never on rollback or retry). */
+  afterCommit(fn: () => void): void {
+    this.afterCommitHooks.push(fn);
+  }
+
+  runAfterCommit(log: DbLogger): void {
+    for (const fn of this.afterCommitHooks) {
+      try {
+        fn();
+      } catch (err) {
+        log.error({ err }, 'after-commit hook failed');
+      }
+    }
+  }
+}
+
+export interface DatabaseOptions {
+  url: string;
+  max: number;
+  applicationName: string;
+  log: DbLogger;
+}
+
+export interface DbStats {
+  retries: number;
+  busy: number;
+  invariantViolations: number;
+}
+
+export class Database implements Queryable {
+  readonly pool: pg.Pool;
+  readonly orm: Orm;
+  readonly stats: DbStats = { retries: 0, busy: 0, invariantViolations: 0 };
+  private readonly log: DbLogger;
+
+  constructor(options: DatabaseOptions) {
+    this.log = options.log;
+    this.pool = new pg.Pool({
+      connectionString: options.url,
+      max: options.max,
+      application_name: options.applicationName,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 10_000,
+    });
+    this.pool.on('error', (err) => this.log.error({ err }, 'idle database client error'));
+    this.orm = drizzle({ client: this.pool, casing: 'snake_case' });
+  }
+
+  async query<T extends object>(q: SQL): Promise<T[]> {
+    try {
+      return (await this.pool.query<T>(compile(q))).rows;
+    } catch (err) {
+      throw mapDbError(err);
+    }
+  }
+
+  async one<T extends object>(q: SQL): Promise<T | undefined> {
+    return (await this.query<T>(q))[0];
+  }
+
+  /**
+   * Runs `fn` in a READ COMMITTED transaction with lock and statement timeouts.
+   * Deadlocks are retried as a whole (so `fn` must not keep state across attempts).
+   */
+  async tx<T>(fn: (tx: Tx) => Promise<T>, options: TxOptions = {}): Promise<T> {
+    const lockTimeout = options.lockTimeoutMs ?? 3_000;
+    const statementTimeout = options.statementTimeoutMs ?? 30_000;
+    const retries = options.retries ?? 2;
+    for (let attempt = 0; ; attempt++) {
+      const client = await this.pool.connect();
+      let discard = false;
+      const tx = new Tx(client);
+      try {
+        await client.query(
+          `BEGIN ISOLATION LEVEL READ COMMITTED${options.readOnly ? ' READ ONLY' : ''};` +
+            `SET LOCAL lock_timeout = ${Math.round(lockTimeout)};` +
+            `SET LOCAL statement_timeout = ${Math.round(statementTimeout)}`,
+        );
+        const result = await fn(tx);
+        await client.query('COMMIT');
+        client.release();
+        tx.runAfterCommit(this.log);
+        return result;
+      } catch (err) {
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          discard = true;
+        }
+        client.release(discard);
+        const code = pgCode(err);
+        if (code && RETRYABLE.has(code) && attempt < retries) {
+          this.stats.retries++;
+          this.log.warn({ code, attempt }, 'transaction retried');
+          await sleep(5 + Math.random() * 20 * (attempt + 1));
+          continue;
+        }
+        if (isInvariantViolation(err)) {
+          this.stats.invariantViolations++;
+          this.log.error({ err }, 'database invariant violation');
+        }
+        const mapped = mapDbError(err);
+        if (code === '55P03' || code === '57014' || (code && RETRYABLE.has(code)))
+          this.stats.busy++;
+        throw mapped;
+      }
+    }
+  }
+
+  async close(): Promise<void> {
+    await this.pool.end();
+  }
+}
+
+export { sql };

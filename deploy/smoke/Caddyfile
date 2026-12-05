@@ -1,0 +1,22 @@
+# 本机冒烟用的入口（deploy/smoke/compose.yaml）：站点在 /rooms，
+# 模拟身份源在 /rooms-idp；证书由 Caddy 的本地 CA 签发（tls internal）。
+
+{$SITE_ADDRESS} {
+	tls internal
+	encode zstd gzip
+
+	handle /metrics {
+		respond 404
+	}
+
+	# 模拟身份源的路径前缀（DEV_IDP_ISSUER 里的 /rooms-idp）原样转发，不能去掉。
+	handle /rooms-idp/* {
+		reverse_proxy dev-idp:3001
+	}
+
+	redir /rooms /rooms/ 308
+
+	handle {
+		reverse_proxy api:3000
+	}
+}

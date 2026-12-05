@@ -1,0 +1,17 @@
+# 空间预约系统 · Caddy（docker compose --profile edge）
+#
+# 整个站点转发给 api。SITE_ADDRESS（.env）是域名，Caddy 自动申请并续期证书；
+# 站点在子路径时（APP_BASE_URL=https://example.edu/rooms）也照样整站转发，路径由 api 处理。
+
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	# 监控指标只给内网的采集器，直接访问 api 的端口；不经入口对外。
+	handle /metrics {
+		respond 404
+	}
+
+	handle {
+		reverse_proxy api:3000
+	}
+}

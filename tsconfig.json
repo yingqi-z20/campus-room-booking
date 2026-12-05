@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["es2024", "dom"],
+    // page.evaluate callbacks in e2e/ run in the browser.
+    "types": ["node"]
+  },
+  "include": ["vitest.config.ts", "playwright.config.ts", "e2e"]
+}

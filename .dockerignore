@@ -1,0 +1,23 @@
+# The build context holds only what the Dockerfile copies; secrets and local state stay out.
+**/node_modules
+**/dist
+**/data
+**/*.tsbuildinfo
+**/.DS_Store
+.git
+.claude
+.env
+.env.*
+!.env.example
+deploy/out
+.pnpm-store
+.gitlab-ci.yml
+e2e
+test-results
+playwright-report
+coverage
+apps/*/test
+packages/*/test
+tools/*/test
+apps/api/scripts
+docs/operations.local.md

@@ -1,0 +1,17 @@
+{
+  "name": "@rooms/dev-idp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Minimal OpenID Connect provider for development, E2E tests and the test environment. Never deploy to production.",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch --env-file-if-exists=../../.env src/main.ts",
+    "start": "node src/main.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "exports": {
+    "./server": "./src/server.ts",
+    "./config": "./src/config.ts",
+    "./users": "./src/users.ts"
+  }
+}

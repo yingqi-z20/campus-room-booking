@@ -1,0 +1,23 @@
+# 本机冒烟：在一个临时部署目录里叠加在 compose.yaml 之上使用，由 deploy/smoke/run.sh 调用。
+#
+#   docker compose -f compose.yaml -f smoke/compose.yaml --profile edge --profile dev-idp up -d
+#
+# 相对路径以第一个文件（compose.yaml）所在的目录为准，所以这里写 ./smoke/…。
+services:
+  caddy:
+    volumes:
+      - ./smoke/Caddyfile:/etc/caddy/Caddyfile:ro
+
+  # 假邮件服务器：SMTP 在容器网络里的 mail-sink:2525，收到的邮件在 MAIL_SINK_PUBLISH 上查询。
+  mail-sink:
+    image: ${ROOMS_IMAGE:-rooms:latest}
+    command: [node, /smoke/smtp-sink.mjs]
+    volumes:
+      - ./smoke:/smoke:ro
+    ports:
+      - ${MAIL_SINK_PUBLISH:-127.0.0.1:8025}:8025
+    mem_limit: 128m
+
+  worker:
+    depends_on:
+      mail-sink: { condition: service_started }

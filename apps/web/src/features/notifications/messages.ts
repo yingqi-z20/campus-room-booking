@@ -1,0 +1,36 @@
+import { defineMessages } from '../../i18n/define.ts';
+
+export const notifications = defineMessages(
+  {
+    title: '站内通知',
+    description: '预约审批、排期变化、签到与限制的结果集中显示在这里。',
+    unreadOnly: '只看未读',
+    markAllRead: '全部标为已读',
+    markRead: '标为已读',
+    allRead: '没有未读通知',
+    empty: '暂无通知',
+    emptyUnread: '没有未读的通知',
+    reason: '原因：{reason}',
+    note: '说明：{note}',
+    more: '……另有 {count} 个场次',
+    unread: '未读',
+    view: '查看预约',
+    viewApprovals: '前往审批',
+  },
+  {
+    title: 'Notifications',
+    description: 'Decisions, schedule changes, attendance and restrictions in one place.',
+    unreadOnly: 'Unread only',
+    markAllRead: 'Mark all as read',
+    markRead: 'Mark as read',
+    allRead: 'No unread notifications',
+    empty: 'No notifications yet',
+    emptyUnread: 'No unread notifications',
+    reason: 'Reason: {reason}',
+    note: 'Note: {note}',
+    more: '…and {count} more sessions',
+    unread: 'Unread',
+    view: 'View bookings',
+    viewApprovals: 'Go to approvals',
+  },
+);

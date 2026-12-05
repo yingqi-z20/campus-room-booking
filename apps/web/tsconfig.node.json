@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // The DOM library too: *.node.test.ts read files with Node and import browser modules.
+    "lib": ["es2024", "dom"],
+    "types": ["node"]
+  },
+  "include": ["vite.config.ts", "test/**/*.node.test.ts"]
+}
