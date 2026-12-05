@@ -8,10 +8,13 @@ import {
   GalleryResponse,
   Id,
   Ok,
+  RoomCodeLookup,
+  RoomCodeMatches,
   RoomDetail,
   RoomListQuery,
   RoomPage,
   RoomPhoto,
+  RoomPhotoMediaType,
   UpdateRoomRequest,
   UpdateRoomResponse,
   UpdateRulesRequest,
@@ -24,6 +27,7 @@ import QRCode from 'qrcode';
 import { z } from 'zod';
 import type { AppContext } from '../../context.ts';
 import { sql } from '../../db/client.ts';
+import { fileDownload, photoUpload } from '../../http/openapi.ts';
 import { actorOf, requireAuth } from '../../http/request.ts';
 import { AppError } from '../../lib/errors.ts';
 import { roomPredicate } from '../access/access.ts';
@@ -35,7 +39,7 @@ import {
   removeGalleryPhoto,
   setRoomPhoto,
 } from './photos.ts';
-import { getRoomDetail, listRooms, roomCalendar } from './queries.ts';
+import { getRoomDetail, listRooms, matchBookableRoomCodes, roomCalendar } from './queries.ts';
 import { createRoom, getAdminRoom, rotateQrToken, updateRoom, updateRules } from './service.ts';
 
 const IdParams = z.object({ id: Id });
@@ -44,14 +48,13 @@ const FileParams = z.object({
   id: Id,
   variant: z.enum(VARIANTS.map((v) => `${v}.webp`) as ['large.webp', 'thumb.webp']),
 });
-const PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 /** The one image of a multipart upload. */
 async function uploadedImage(req: FastifyRequest): Promise<Buffer> {
   if (!req.isMultipart()) throw new AppError('UNSUPPORTED_MEDIA_TYPE');
   const part = await req.file();
   if (!part) throw new AppError('BAD_REQUEST');
-  if (!PHOTO_TYPES.has(part.mimetype)) throw new AppError('INVALID_IMAGE');
+  if (!RoomPhotoMediaType.safeParse(part.mimetype).success) throw new AppError('INVALID_IMAGE');
   return part.toBuffer();
 }
 
@@ -65,6 +68,15 @@ export function roomRoutes(ctx: AppContext): FastifyPluginAsyncZod {
       '/rooms',
       { schema: { querystring: RoomListQuery, response: { 200: RoomPage } } },
       async (req) => listRooms(ctx.db, requireAuth(req).user.id, req.query),
+    );
+
+    app.post(
+      '/rooms/resolve-codes',
+      { schema: { body: RoomCodeLookup, response: { 200: RoomCodeMatches } } },
+      async (req) => {
+        requireAuth(req);
+        return matchBookableRoomCodes(ctx.db, req.body.codes);
+      },
     );
 
     app.get(
@@ -92,18 +104,22 @@ export function roomRoutes(ctx: AppContext): FastifyPluginAsyncZod {
         ),
     );
 
-    app.get('/files/:id/:variant', { schema: { params: FileParams } }, async (req, reply) => {
-      requireAuth(req);
-      const variant = req.params.variant.replace(/\.webp$/, '') as Variant;
-      const file = await openImage(ctx.config.uploads.dir, req.params.id, variant);
-      if (!file) throw new AppError('NOT_FOUND');
-      // File ids are never reused, so the content behind a URL never changes.
-      return reply
-        .type('image/webp')
-        .header('content-length', file.size)
-        .header('cache-control', 'private, max-age=31536000, immutable')
-        .send(file.stream);
-    });
+    app.get(
+      '/files/:id/:variant',
+      { config: fileDownload('image/webp'), schema: { params: FileParams } },
+      async (req, reply) => {
+        requireAuth(req);
+        const variant = req.params.variant.replace(/\.webp$/, '') as Variant;
+        const file = await openImage(ctx.config.uploads.dir, req.params.id, variant);
+        if (!file) throw new AppError('NOT_FOUND');
+        // File ids are never reused, so the content behind a URL never changes.
+        return reply
+          .type('image/webp')
+          .header('content-length', file.size)
+          .header('cache-control', 'private, max-age=31536000, immutable')
+          .send(file.stream);
+      },
+    );
 
     app.post(
       '/admin/rooms',
@@ -137,7 +153,10 @@ export function roomRoutes(ctx: AppContext): FastifyPluginAsyncZod {
 
     app.put(
       '/admin/rooms/:id/photo',
-      { schema: { params: IdParams, response: { 200: z.object({ photo: RoomPhoto }) } } },
+      {
+        config: photoUpload,
+        schema: { params: IdParams, response: { 200: z.object({ photo: RoomPhoto }) } },
+      },
       async (req) => {
         const actor = actorOf(req);
         return setRoomPhoto(ctx, actor, req.params.id, await uploadedImage(req));
@@ -146,7 +165,10 @@ export function roomRoutes(ctx: AppContext): FastifyPluginAsyncZod {
 
     app.post(
       '/admin/rooms/:id/gallery',
-      { schema: { params: IdParams, response: { 200: z.object({ photo: RoomPhoto }) } } },
+      {
+        config: photoUpload,
+        schema: { params: IdParams, response: { 200: z.object({ photo: RoomPhoto }) } },
+      },
       async (req) => {
         const actor = actorOf(req);
         return addGalleryPhoto(ctx, actor, req.params.id, await uploadedImage(req));
@@ -183,20 +205,24 @@ export function roomRoutes(ctx: AppContext): FastifyPluginAsyncZod {
       },
     );
 
-    app.get('/admin/rooms/:id/qr.svg', { schema: { params: IdParams } }, async (req, reply) => {
-      const auth = requireAuth(req);
-      const room = await ctx.db.one<{ qr_token: string; allowed: boolean }>(sql`
+    app.get(
+      '/admin/rooms/:id/qr.svg',
+      { config: fileDownload('image/svg+xml'), schema: { params: IdParams } },
+      async (req, reply) => {
+        const auth = requireAuth(req);
+        const room = await ctx.db.one<{ qr_token: string; allowed: boolean }>(sql`
         select r.qr_token, ${roomPredicate(auth.user.id, 'manage')} as allowed
         from rooms r where r.id = ${req.params.id}`);
-      if (!room) throw new AppError('NOT_FOUND');
-      if (!room.allowed) throw new AppError('FORBIDDEN');
-      const svg = await QRCode.toString(checkinUrl(ctx, req.params.id, room.qr_token), {
-        type: 'svg',
-        margin: 2,
-        errorCorrectionLevel: 'M',
-      });
-      return reply.type('image/svg+xml').send(svg);
-    });
+        if (!room) throw new AppError('NOT_FOUND');
+        if (!room.allowed) throw new AppError('FORBIDDEN');
+        const svg = await QRCode.toString(checkinUrl(ctx, req.params.id, room.qr_token), {
+          type: 'svg',
+          margin: 2,
+          errorCorrectionLevel: 'M',
+        });
+        return reply.type('image/svg+xml').send(svg);
+      },
+    );
 
     app.post(
       '/admin/rooms/:id/qr/rotate',

@@ -1,3 +1,4 @@
+import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from '../src/db/client.ts';
 import { pgCode } from '../src/db/errors.ts';
@@ -5,6 +6,7 @@ import { assertSchemaReady, runMigrations } from '../src/db/migrate.ts';
 import { AppError } from '../src/lib/errors.ts';
 import { uuidv7 } from '../src/lib/ids.ts';
 import { createTestDb, type TestDb } from './support/db.ts';
+import { databaseUrl } from './support/env.ts';
 import { insertBooking, seedBatch, seedCatalog, seedRoom, seedUser } from './support/fixtures.ts';
 
 let t: TestDb;
@@ -45,6 +47,24 @@ describe('migrations', () => {
   it('refuse a different campus time zone', async () => {
     await expect(assertSchemaReady(t.db.pool, 'Europe/Berlin')).rejects.toThrow(/CAMPUS_TZ/);
     await expect(runMigrations(t.db.pool, 'Europe/Berlin')).rejects.toThrow(/CAMPUS_TZ/);
+  });
+
+  it('refuse a non-UTF8 database before applying any migrations or starting the server', async () => {
+    const name = `${t.name}_ascii`;
+    await t.db.pool.query(
+      `create database "${name}" template template0 encoding 'SQL_ASCII' locale_provider libc locale 'C'`,
+    );
+    const pool = new pg.Pool({ connectionString: databaseUrl(name) });
+    try {
+      const message = /server_encoding must be UTF8 \(found SQL_ASCII\)/;
+      await expect(runMigrations(pool, 'Asia/Shanghai')).rejects.toThrow(message);
+      await expect(assertSchemaReady(pool, 'Asia/Shanghai')).rejects.toThrow(message);
+      const { rows } = await pool.query("select to_regnamespace('drizzle') as schema");
+      expect(rows).toEqual([{ schema: null }]);
+    } finally {
+      await pool.end();
+      await t.db.pool.query(`drop database "${name}"`);
+    }
   });
 });
 

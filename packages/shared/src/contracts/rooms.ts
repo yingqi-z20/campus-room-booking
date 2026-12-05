@@ -57,6 +57,12 @@ export const DEFAULT_RULES: RoomRules = {
 };
 export const DEFAULT_CHECKIN: CheckinRules = { mode: 'none', openBefore: 15, closeAfter: 15 };
 
+export const RoomPhotoMediaType = z.enum(['image/jpeg', 'image/png', 'image/webp']);
+export const ROOM_PHOTO_UPLOAD_FIELD = 'photo';
+export const RoomPhotoUploadBody = z
+  .object({ [ROOM_PHOTO_UPLOAD_FIELD]: z.file().describe('Room photo') })
+  .catchall(z.string());
+
 /** Image URLs relative to the application base (the web client sets `<base href>`). */
 export const RoomPhoto = z.object({ id: Id, thumb: z.string(), large: z.string() });
 export type RoomPhoto = z.infer<typeof RoomPhoto>;
@@ -120,6 +126,10 @@ export type RoomDetail = z.infer<typeof RoomDetail>;
 
 export const ROOM_SCOPES = ['bookable', 'managed', 'editable'] as const;
 
+/** Each of a stored code's 64 characters can fold to up to three, including combining marks. */
+export const RoomCodeSpelling = RequiredText(64 * 3);
+export const MAX_ROOM_LOOKUP_CODES = 100;
+
 export const RoomListQuery = PageQuery.extend({
   q: Text(100).optional(),
   campusId: Id.optional(),
@@ -132,10 +142,10 @@ export const RoomListQuery = PageQuery.extend({
   day: Day.optional(),
   start: z.coerce.number().int().min(0).max(1440).optional(),
   end: z.coerce.number().int().min(0).max(1440).optional(),
-  /** Exactly these rooms (labelling a booking list, resolving CSV rows by code). */
+  /** Exactly these room IDs, e.g. to label a booking list. */
   ids: QueryList(Id, 100).optional(),
   /** Room codes, compared case-insensitively. */
-  codes: QueryList(Text(64), 100).optional(),
+  codes: QueryList(RoomCodeSpelling, MAX_ROOM_LOOKUP_CODES).optional(),
   /** bookable = enabled rooms; managed / editable = rooms I manage / edit (incl. disabled). */
   scope: z.enum(ROOM_SCOPES).default('bookable'),
   enabled: QueryBool.optional(),
@@ -148,6 +158,19 @@ export const RoomListQuery = PageQuery.extend({
 export type RoomListQuery = z.input<typeof RoomListQuery>;
 export const RoomPage = pageOf(RoomSummary);
 export type RoomPage = z.infer<typeof RoomPage>;
+
+export const RoomCodeLookup = z.object({
+  codes: z.array(RoomCodeSpelling).min(1).max(MAX_ROOM_LOOKUP_CODES),
+});
+export const RoomCodeMatches = z
+  .array(
+    z.object({
+      requested: RoomCodeSpelling,
+      room: NamedRef.nullable().describe('Null when multiple rooms match and none is exact.'),
+    }),
+  )
+  .describe('One entry per requested code that matches at least one enabled room.');
+export type RoomCodeMatches = z.infer<typeof RoomCodeMatches>;
 
 // ---- Calendar ----
 

@@ -1,8 +1,8 @@
 import { argon2, randomBytes, timingSafeEqual, type Argon2Parameters } from 'node:crypto';
+import { NewPassword } from '@rooms/shared/contracts';
 
 /** OWASP-recommended Argon2id parameters (19 MiB, 2 passes, 1 lane). */
 const PARAMS = { memory: 19_456, passes: 2, parallelism: 1, tagLength: 32 } as const;
-export const MIN_PASSWORD_LENGTH = 12;
 const PHC = /^\$argon2id\$v=19\$m=(\d+),t=(\d+),p=(\d+)\$([A-Za-z0-9+/]+)\$([A-Za-z0-9+/]+)$/;
 
 function derive(params: Argon2Parameters): Promise<Buffer> {
@@ -60,7 +60,7 @@ export type PasswordRule = 'length' | 'username' | 'variety';
 
 /** The first password rule that `password` breaks, or null when it is acceptable. */
 export function passwordProblem(password: string, username: string): PasswordRule | null {
-  if ([...password].length < MIN_PASSWORD_LENGTH) return 'length';
+  if (!NewPassword.safeParse(password).success) return 'length';
   const lower = password.toLowerCase();
   const user = username.toLowerCase();
   if (user.length >= 3 && lower.includes(user)) return 'username';

@@ -12,6 +12,7 @@ import {
 import type { AppContext } from './context.ts';
 import { registerErrorHandling } from './http/errors.ts';
 import { registerHealth } from './http/health.ts';
+import { describeOperations, MAX_UPLOAD_FIELDS } from './http/openapi.ts';
 import { cookieNames, registerSecurity } from './http/security.ts';
 import { registerSpa } from './http/spa.ts';
 import { AppError } from './lib/errors.ts';
@@ -61,6 +62,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   registerErrorHandling(app);
 
   const apiPrefix = `${config.basePath}/api/`;
+  const apiV1 = `${apiPrefix}v1`;
   app.addHook('onRequest', async (req, reply) => {
     reply.header('x-request-id', req.id);
   });
@@ -90,8 +92,8 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
     limits: {
       fileSize: config.uploads.maxBytes,
       files: 1,
-      fields: 10,
-      parts: 11,
+      fields: MAX_UPLOAD_FIELDS,
+      parts: 1 + MAX_UPLOAD_FIELDS,
       headerPairs: 100,
     },
   });
@@ -108,13 +110,21 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
     openapi: {
       info: { title: 'Space Booking API', version: '1.0.0' },
       servers: [{ url: config.origin }],
+      security: [{ session: [] }],
       components: {
         securitySchemes: {
           session: { type: 'apiKey', in: 'cookie', name: cookieNames(ctx).session },
+          metricsToken: { type: 'http', scheme: 'bearer' },
         },
       },
     },
-    transform: jsonSchemaTransform,
+    transform(input) {
+      const result = jsonSchemaTransform(input);
+      // Health checks, metrics and static pages live outside the session-authenticated API.
+      if (result.url.startsWith(apiPrefix)) return result;
+      return { ...result, schema: { security: [], ...result.schema } };
+    },
+    transformObject: (document) => describeOperations(document, `${apiV1}/auth/session`),
   });
 
   registerHealth(app, ctx);
@@ -139,7 +149,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
       await r.register(systemRoutes(ctx));
       r.get('/openapi.json', { schema: { hide: true } }, () => app.swagger());
     },
-    { prefix: `${config.basePath}/api/v1` },
+    { prefix: apiV1 },
   );
 
   await registerSpa(app, ctx);

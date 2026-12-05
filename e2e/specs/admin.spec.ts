@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { SessionResponse } from '../../packages/shared/src/contracts/auth.ts';
+import { addDays, zhShortDay } from '../support/db.ts';
 import { expect, expectNoOverflow, snap, test } from '../support/test.ts';
 
 const SCHOOL = [
@@ -75,4 +78,70 @@ test('a student has no admin area', async ({ page, signIn }) => {
   ).toHaveCount(0);
   await page.goto('admin/approvals');
   await expect(page.getByRole('heading', { name: '找不到页面' })).toBeVisible();
+});
+
+test('keeps a booking approved after the disable dialog opened with zero bookings', async ({
+  page,
+  signIn,
+  person,
+  db,
+  today,
+}) => {
+  const room = await db.room('JX-206');
+  // Move the test clock past all seeded upcoming bookings before either user signs in.
+  const monday = addDays(today, 21);
+  await db.setNow(monday, '09:30');
+  await signIn('demo.admin');
+  await page.goto(`admin/rooms/${room.id}`);
+  await page.getByRole('button', { name: '停用房间' }).click();
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog.getByRole('group', { name: '已批准且尚未开始的预约（0 场）' })).toBeVisible();
+  await dialog.getByRole('radio', { name: '保留' }).check();
+  await expectNoOverflow(page);
+  await snap(page, 'disable-room-keep', { fullPage: false });
+
+  const student = await person('demo.student2');
+  const session = await student.request.get('api/v1/auth/session');
+  const { csrfToken } = SessionResponse.parse(await session.json());
+  if (!csrfToken) throw new Error('Expected a signed-in student to cancel the test booking');
+  await student.goto(`room/${room.id}?week=${monday}`);
+  const tuesday = zhShortDay(addDays(monday, 1));
+  await student.getByRole('button', { name: new RegExp(`^${tuesday} 13:30–15:10`) }).click();
+  await student.getByRole('link', { name: '填写预约信息' }).click();
+  await student.getByLabel('参加人数').fill('2');
+  await student.getByRole('button', { name: '逐场预览' }).click();
+  const purpose = `停用前获批的预约 ${randomUUID()}`;
+  await student.getByLabel('预约用途').fill(purpose);
+  try {
+    await student.getByRole('button', { name: '确认提交' }).click();
+    await expect(student).toHaveURL(/\/me\/bookings/);
+    const booking = student.getByRole('listitem').filter({ hasText: purpose });
+    await expect(booking).toContainText('已批准');
+
+    await dialog.getByRole('button', { name: '停用房间' }).click();
+    await expect(page.getByRole('button', { name: '启用房间' })).toBeVisible();
+    await student.reload();
+    await expect(booking).toContainText('已批准');
+    await page.getByRole('button', { name: '启用房间' }).click();
+    await dialog.getByRole('button', { name: '启用房间' }).click();
+    await expect(page.getByRole('button', { name: '停用房间' })).toBeVisible();
+  } finally {
+    await db.rows(
+      'update rooms set enabled = true, revision = revision + 1 where id = $1 and not enabled',
+      [room.id],
+    );
+    const active = await db.rows<{ id: string }>(
+      `select b.id from bookings b join booking_batches bb on bb.id = b.batch_id
+       where b.room_id = $1 and bb.purpose = $2 and b.status in ('pending', 'approved')`,
+      [room.id, purpose],
+    );
+    if (active.length) {
+      const cancel = await student.request.post('api/v1/bookings/cancel', {
+        headers: { 'X-CSRF-Token': csrfToken },
+        data: { ids: active.map((booking) => booking.id) },
+      });
+      await expect(cancel).toBeOK();
+      expect(await cancel.json()).toMatchObject({ succeeded: active.length, failed: 0 });
+    }
+  }
 });

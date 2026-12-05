@@ -36,6 +36,7 @@ services:
     environment:
       POSTGRES_USER: rooms
       POSTGRES_DB: rooms
+      POSTGRES_INITDB_ARGS: --encoding=UTF8
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?在 .env 里设置 POSTGRES_PASSWORD}
     command:
       - postgres

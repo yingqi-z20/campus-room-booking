@@ -352,6 +352,30 @@ update cap_b set
 where booking_checkin <> 'none';
 update cap_b set checked_in_at = starts_at - interval '3 minutes' where attendance = 'checked_in';
 
+-- Leave recent historical sessions outstanding to simulate a stopped worker. Adjust the
+-- seed before writing the related audit, review, attendance and notification records.
+do $$
+declare
+  backlog integer := coalesce(current_setting('cap.worker_backlog', true), '0')::int;
+begin
+  if backlog > 0 then
+    with due as (
+      select id from cap_b where status = 'expired'
+      order by starts_at desc, room_ord limit backlog
+    )
+    update cap_b b set status = 'pending', decided_at = null, decided_by = null,
+      outcome_reason = null, outcome_note = null
+    from due where b.id = due.id;
+
+    with missed as (
+      select id from cap_b where attendance = 'checked_in'
+      order by closes_at desc, room_ord, start_min limit backlog
+    )
+    update cap_b b set attendance = 'expected', checked_in_at = null
+    from missed where b.id = missed.id;
+  end if;
+end $$;
+
 insert into booking_batches (id, user_id, idempotency_key, request_hash, purpose, attendees, result,
                              created_at)
 select batch_id, user_id, 'cap-' || id, md5(id::text), purpose, attendees,

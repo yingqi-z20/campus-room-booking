@@ -1,4 +1,5 @@
 import {
+  CSV_UPLOAD_FIELD,
   IMPORT_HEADERS,
   IMPORT_KEY_COLUMN,
   MAX_IMPORT_ROWS,
@@ -49,7 +50,7 @@ const COUNT_LABEL = {
 
 function upload(kind: ImportKind, step: 'preview' | 'apply', file: File, token?: string) {
   const form = new FormData();
-  form.append('file', file);
+  form.append(CSV_UPLOAD_FIELD, file);
   return api.post<ImportPreview | ImportResult>(
     `/admin/import/${kind}/${step}`,
     form,
@@ -125,7 +126,8 @@ function PrepareCard({ kind }: { kind: ImportKind }) {
   const columns: readonly string[] = kind === 'users' ? USER_IMPORT_COLUMNS : ROOM_IMPORT_COLUMNS;
   const headers = IMPORT_HEADERS[kind] as Record<string, readonly string[]>;
   const rule = (column: string) => {
-    if (column === IMPORT_KEY_COLUMN[kind]) return t('imports.always');
+    if (column === 'code') return t('imports.ruleRoomCode');
+    if (column === 'username') return t('imports.always');
     if (column === 'name') return t('imports.onCreate');
     if (kind === 'users')
       return column === 'department' ? t('imports.ruleDepartment') : t('imports.optional');

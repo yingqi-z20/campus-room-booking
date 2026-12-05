@@ -1,14 +1,14 @@
 # 配置参考
 
-系统的全部配置都来自环境变量。这里逐项列出默认值、取值范围和校验规则，以 `apps/api/src/config.ts` 为准。部署时怎么选值见 [deploy.md](deploy.md#配置-env)，统一身份认证见 [sso.md](sso.md)。
+本页列出开发、部署和测试用的环境变量。API、worker 和命令行共用 `apps/api/src/config.ts`。预约规则和签到窗口由管理员在后台设置，见[管理员手册](admin.md)。部署时怎么选值见 [deploy.md](deploy.md#配置-env)，统一身份认证见 [sso.md](sso.md)。
 
 ## 从哪里读
 
 | 场景           | 来源                                                                                                                                                                         |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 本机开发       | 仓库根目录的 `.env`（模板 `.env.example`）。`pnpm dev`、`pnpm cli …`、`pnpm db:migrate`、`pnpm db:seed-demo` 和后台进程启动时读取；已经在 shell 里导出的变量优先             |
+| 本机开发       | API、worker 的开发脚本、命令行、迁移、演示数据和模拟身份源读取仓库根目录的 `.env`（模板 `.env.example`）。shell 中已导出的变量优先。Vite 的代理目标在启动它的终端设置        |
 | Docker 部署    | 部署目录的 `.env`（模板 `deploy/env.example`）。Compose 用它填写 `compose.yaml` 里的 `${…}`，并把整个文件传给 api、worker、migrate 和模拟身份源                              |
-| 测试           | `pnpm test`、`pnpm e2e`、`pnpm capacity` 自己生成应用的配置，只从进程环境读测试库地址（见[测试用的变量](#测试用的变量)），不读根目录的 `.env`                                |
+| 测试           | `pnpm test`、`pnpm e2e`、`pnpm capacity` 自己生成应用配置。从进程环境读测试库地址和相应的日志选项（见[测试用的变量](#测试用的变量)）                                         |
 | 镜像和 Compose | 镜像里已设 `NODE_ENV=production`、`HOST=0.0.0.0`、`PORT=3000`、`UPLOAD_DIR=/data/uploads`；`compose.yaml` 另设 `DATABASE_URL` 和 `NODE_OPTIONS`。这几项不要写进部署的 `.env` |
 
 通用规则：
@@ -16,7 +16,9 @@
 - 空值（`KEY=`）等同于未设置，使用默认值；
 - 开关写 `true` 或 `false`，也接受 `1`/`0`、`yes`/`no`、`on`/`off`，不分大小写；
 - 列表用英文逗号分隔，两端的空白会去掉；
-- api、worker 和命令行启动时一起校验。有任何一项不合法就不启动：打印 `Invalid configuration:` 和出错的变量及原因，退出码 78。Docker 部署里最先启动的是 `migrate`，它退出后 api 和 worker 不会启动（`docker compose logs migrate`）。
+- API、worker 和命令行启动时校验下表中的格式、范围和必填组合。校验失败会打印 `Invalid configuration:`、变量名和原因，退出码为 78。
+
+Docker 部署中，数据库就绪后先运行 `migrate`。它失败时查看 `docker compose logs migrate`，区分配置格式错误、数据库连接错误和迁移错误。迁移成功后，如果 API 或 worker 启动失败，查看 `docker compose logs api worker`。例如，`TRUST_PROXY` 中的 IP、CIDR 和预设名称在 API 创建 HTTP 服务时才解析，拼错预设名称会在 API 日志中出现 `invalid IP address`。
 
 下面各表的“默认”是程序里的默认值。两个模板里写的值和它不同的，见[模板和默认值的差别](#模板和默认值的差别)。
 
@@ -34,6 +36,8 @@
 | `DEFAULT_LOCALE`        | `zh-CN`         | `zh-CN`、`en`                                                | 请求的 `Accept-Language` 里没有系统支持的语言时用的语言                                                                                                         |
 | `LOG_LEVEL`             | `info`          | `fatal`、`error`、`warn`、`info`、`debug`、`trace`、`silent` | 日志级别                                                                                                                                                        |
 
+本机开发时，Vite 用进程环境变量 `VITE_API_PROXY` 指定 API 地址，默认 `http://127.0.0.1:3000`。例如，根目录 `.env` 把 `PORT` 改为 `3100` 后，在仓库根目录执行 `VITE_API_PROXY=http://127.0.0.1:3100 pnpm dev`。浏览器仍通过 `http://localhost:5173` 访问网页。
+
 `TRUST_PROXY` 的写法：
 
 - `false`：不信任任何代理，客户端地址取连接的对端；
@@ -44,6 +48,10 @@
 客户端地址用于按地址的限流、登录失败次数和操作日志。信任范围过宽，用户就能伪造地址；过窄，所有人都被记成代理的地址。
 
 ## 数据库
+
+业务库需要 PostgreSQL 18 和 UTF-8 编码。升级前可在目标库执行 `SHOW server_encoding`，预期为 `UTF8`。迁移、API 和 worker 启动时都会检查此值。已有其他编码的库需先导出数据，恢复到新的 UTF-8 库，核对后再切换连接。对于 `SQL_ASCII` 旧库，先确认文本实际使用的编码，再转换数据。
+
+建库示例见 [README](../README.md#本机开发)。如果模板库的区域设置只支持其他编码，手动建库时可用 `createdb --locale=C -T template0 -E UTF8 库名`，也可指定系统已安装的 UTF-8 区域设置。
 
 | 变量                | 默认 | 取值   | 说明                                                                                                                     |
 | ------------------- | ---- | ------ | ------------------------------------------------------------------------------------------------------------------------ |
@@ -60,7 +68,7 @@
 | `SSO_INTERNAL_ISSUER_URL`    | 不设                                            | http 或 https 地址      | 服务端访问身份源时把 `SSO_ISSUER_URL` 之下的地址改写到这里（容器网络内的地址）                         |
 | `SSO_CLIENT_ID`              | 不设                                            |                         | 客户端 ID，`oidc` 和 `oauth2` 时必填                                                                   |
 | `SSO_CLIENT_SECRET`          | 不设                                            |                         | 客户端密钥。不设时按公共客户端处理                                                                     |
-| `SSO_SCOPES`                 | OIDC `openid profile email`，OAuth2 `read_user` |                         | 请求的权限，空格分隔                                                                                   |
+| `SSO_SCOPES`                 | OIDC `openid profile email`，OAuth2 `read_user` |                         | 以空格分隔的完整权限列表。自定义值替换默认列表，OIDC 须含独立的 `openid`                               |
 | `SSO_AUTHORIZATION_ENDPOINT` | 不设                                            | http 或 https 地址      | `oauth2` 时必填                                                                                        |
 | `SSO_TOKEN_ENDPOINT`         | 不设                                            | http 或 https 地址      | `oauth2` 时必填                                                                                        |
 | `SSO_USERINFO_ENDPOINT`      | 不设                                            | http 或 https 地址      | `oauth2` 时必填                                                                                        |
@@ -111,11 +119,11 @@
 
 ## AI 预约助手
 
-| 变量           | 默认 | 取值               | 说明                   |
-| -------------- | ---- | ------------------ | ---------------------- |
-| `LLM_BASE_URL` | 不设 | http 或 https 地址 | OpenAI 兼容接口的地址  |
-| `LLM_API_KEY`  | 不设 |                    | 接口密钥               |
-| `LLM_MODEL`    | 不设 |                    | 模型名，要支持工具调用 |
+| 变量           | 默认 | 取值               | 说明                                                                                     |
+| -------------- | ---- | ------------------ | ---------------------------------------------------------------------------------------- |
+| `LLM_BASE_URL` | 不设 | http 或 https 地址 | OpenAI 兼容服务的基址，如 `https://model.example.edu/v1`。程序会追加 `/chat/completions` |
+| `LLM_API_KEY`  | 不设 |                    | 接口密钥                                                                                 |
+| `LLM_MODEL`    | 不设 |                    | 模型名，要支持工具调用                                                                   |
 
 三项都设置才启用助手；只设了其中一两项是配置错误。每人每小时 20 次、全站每小时 300 次的上限是固定的，不能配置。
 

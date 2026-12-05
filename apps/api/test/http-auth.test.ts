@@ -5,6 +5,7 @@ import { safeReturnTo } from '../src/modules/auth/routes.ts';
 import {
   API,
   TEST_BASE,
+  TEST_ORIGIN,
   createTestApp,
   errorCode,
   seedLocalUser,
@@ -344,13 +345,97 @@ describe('operations endpoints', () => {
     expect(ok.body).toContain('rooms_db_pool_total');
   });
 
-  it('publishes the OpenAPI document', async () => {
+  it.each(['', TEST_BASE])('publishes session and CSRF requirements under "%s"', async (base) => {
+    const api = `${base}/api/v1`;
+    const site = await createTestApp({ APP_BASE_URL: TEST_ORIGIN + base }, { tdb: t.tdb });
+    const res = await site
+      .client()
+      .get(`${api}/openapi.json`)
+      .finally(() => site.close());
+    type Operation = {
+      security?: Record<string, string[]>[];
+      parameters?: { in: string; name: string; required?: boolean; description?: string }[];
+    };
+    const doc = res.json<{
+      security: Operation['security'];
+      paths: Record<string, Record<string, Operation>>;
+    }>();
+    const session = [{ session: [] }];
+    const optional = [...session, {}];
+    expect(doc.security).toEqual(session);
+    expect(doc.paths['/metrics']?.get?.security).toEqual([{ metricsToken: [] }]);
+    for (const path of ['/healthz', '/readyz', `${base}/healthz`, `${base}/readyz`]) {
+      expect(doc.paths[path]?.get?.security).toEqual([]);
+    }
+    for (const [path, methods] of Object.entries(doc.paths)) {
+      if (!path.startsWith(api + '/')) continue;
+      const route = path.slice(api.length);
+      const anonymous = ['/auth/login', '/auth/sso/start', '/auth/sso/callback'].includes(route);
+      const optionalSession = route === '/auth/session' || route === '/auth/logout';
+      for (const [method, operation] of Object.entries(methods)) {
+        expect(operation.security ?? doc.security, path).toEqual(
+          anonymous ? [] : optionalSession ? optional : session,
+        );
+        const csrf =
+          operation.parameters?.filter((p) => p.in === 'header' && p.name === 'X-CSRF-Token') ?? [];
+        if (['post', 'put', 'patch', 'delete'].includes(method) && !anonymous) {
+          expect(csrf, path).toEqual([expect.objectContaining({ required: !optionalSession })]);
+          expect(csrf[0]?.description, path).toContain(`GET ${api}/auth/session`);
+        } else {
+          expect(csrf, path).toHaveLength(0);
+        }
+      }
+    }
+  });
+
+  it('publishes file upload and download formats in OpenAPI', async () => {
     const res = await t.client().get(`${API}/openapi.json`);
     expect(res.statusCode).toBe(200);
-    const doc = res.json<{ paths: Record<string, unknown> }>();
+    const doc = res.json<{ paths: Record<string, Record<string, { parameters?: unknown[] }>> }>();
     expect(Object.keys(doc.paths)).toEqual(
       expect.arrayContaining([`${API}/auth/login`, `${API}/auth/session`, `${API}/me`]),
     );
+    for (const [path, method, field] of [
+      ['/admin/import/{kind}/preview', 'post', 'file'],
+      ['/admin/import/{kind}/apply', 'post', 'file'],
+      ['/admin/rooms/{id}/photo', 'put', 'photo'],
+      ['/admin/rooms/{id}/gallery', 'post', 'photo'],
+    ] as const) {
+      const binary = { type: 'string', format: 'binary' };
+      const image = { contentType: 'image/jpeg, image/png, image/webp' };
+      expect(doc.paths[API + path]).toMatchObject({
+        [method]: {
+          requestBody: {
+            required: true,
+            content: {
+              'multipart/form-data': {
+                schema: {
+                  maxProperties: 11,
+                  required: [field],
+                  properties: { [field]: binary },
+                  additionalProperties: { type: 'string' },
+                },
+                ...(field === 'photo' && { encoding: { photo: image } }),
+              },
+            },
+          },
+        },
+      });
+      expect(doc.paths[API + path]?.[method]?.parameters).toContainEqual(
+        expect.objectContaining({ in: 'header', name: 'X-CSRF-Token', required: true }),
+      );
+    }
+    for (const [path, type] of [
+      ['/admin/import/{kind}/template.csv', 'text/csv'],
+      ['/admin/bookings.csv', 'text/csv'],
+      ['/admin/stats.csv', 'text/csv'],
+      ['/admin/rooms/{id}/qr.svg', 'image/svg+xml'],
+      ['/files/{id}/{variant}', 'image/webp'],
+    ] as const) {
+      expect(doc.paths[API + path]).toMatchObject({
+        get: { responses: { 200: { content: { [type]: { schema: { type: 'string' } } } } } },
+      });
+    }
   });
 });
 

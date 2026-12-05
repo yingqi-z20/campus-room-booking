@@ -1,4 +1,8 @@
-import { MAX_GALLERY_PHOTOS, type AdminRoomDetail } from '@rooms/shared/contracts';
+import {
+  MAX_GALLERY_PHOTOS,
+  RoomPhotoMediaType,
+  type AdminRoomDetail,
+} from '@rooms/shared/contracts';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   ChevronLeft,
@@ -373,7 +377,7 @@ function PhotoCard({ room }: { room: AdminRoomDetail }) {
           <input
             ref={input}
             type="file"
-            accept="image/jpeg,image/png,image/webp"
+            accept={RoomPhotoMediaType.options.join(',')}
             className="hidden"
             tabIndex={-1}
             aria-hidden
@@ -539,7 +543,7 @@ function GalleryCard({ room }: { room: AdminRoomDetail }) {
             ref={input}
             type="file"
             multiple
-            accept="image/jpeg,image/png,image/webp"
+            accept={RoomPhotoMediaType.options.join(',')}
             className="hidden"
             tabIndex={-1}
             aria-hidden
@@ -790,33 +794,31 @@ function ToggleRoomDialog({ room, onClose }: { room: AdminRoomDetail; onClose: (
         }
       }}
     >
-      {disabling && (pending > 0 || approved > 0) ? (
+      {disabling ? (
         <div className="flex flex-col gap-3 text-sm text-ink">
-          {pending > 0 ? <p>{t('roomAdmin.detail.disablePending', { count: pending })}</p> : null}
-          {approved > 0 ? (
-            <fieldset>
-              <legend className="mb-2">
-                {t('roomAdmin.detail.disableApproved', { count: approved })}
-              </legend>
-              <div className="flex flex-col gap-2">
-                {(['revoke', 'keep'] as const).map((value) => (
-                  <label key={value} className="flex items-center gap-2">
-                    <input
-                      type="radio"
-                      name={group}
-                      value={value}
-                      checked={policy === value}
-                      onChange={() => setPolicy(value)}
-                      className="size-4 accent-brand"
-                    />
-                    {value === 'revoke'
-                      ? t('roomAdmin.detail.policyRevoke')
-                      : t('roomAdmin.detail.policyKeep')}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-          ) : null}
+          <p>{t('roomAdmin.detail.disablePending', { count: pending })}</p>
+          <fieldset>
+            <legend className="mb-2">
+              {t('roomAdmin.detail.disableApproved', { count: approved })}
+            </legend>
+            <div className="flex flex-col gap-2">
+              {(['revoke', 'keep'] as const).map((value) => (
+                <label key={value} className="flex items-center gap-2">
+                  <input
+                    type="radio"
+                    name={group}
+                    value={value}
+                    checked={policy === value}
+                    onChange={() => setPolicy(value)}
+                    className="size-4 accent-brand"
+                  />
+                  {value === 'revoke'
+                    ? t('roomAdmin.detail.policyRevoke')
+                    : t('roomAdmin.detail.policyKeep')}
+                </label>
+              ))}
+            </div>
+          </fieldset>
         </div>
       ) : null}
     </ConfirmDialog>

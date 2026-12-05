@@ -1,6 +1,11 @@
 import type { Locale } from '@rooms/shared';
 import { zonedClock } from '@rooms/shared';
-import type { SessionResponse, SessionUser, UpdateMeRequest } from '@rooms/shared/contracts';
+import {
+  MIN_PASSWORD_LENGTH,
+  type SessionResponse,
+  type SessionUser,
+  type UpdateMeRequest,
+} from '@rooms/shared/contracts';
 import type { z } from 'zod';
 import type { AppContext } from '../../context.ts';
 import { sql, type Queryable, type Tx } from '../../db/client.ts';
@@ -9,7 +14,6 @@ import { uuidv7 } from '../../lib/ids.ts';
 import type { Actor, Auth } from '../../http/request.ts';
 import {
   hashPassword,
-  MIN_PASSWORD_LENGTH,
   needsRehash,
   passwordProblem,
   verifyDummy,

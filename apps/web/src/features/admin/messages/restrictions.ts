@@ -29,7 +29,7 @@ export const restrictions = defineMessages(
     noteHint: '会告知本人，最多 500 字。',
     restricted: '已限制预约',
     liftTitle: '解除 {name} 的预约限制？',
-    liftBody: '解除后本人可以立即预约。原因会告知本人。',
+    liftBody: '系统会将原因告知本人。如还有其他生效中的限制，本人仍会受限。',
     liftDone: '已解除限制',
   },
   {
@@ -62,7 +62,8 @@ export const restrictions = defineMessages(
     noteHint: 'Shown to the person; up to 500 characters.',
     restricted: 'Booking restricted',
     liftTitle: "Lift {name}'s restriction?",
-    liftBody: 'They can book again right away. The reason is shown to them.',
+    liftBody:
+      'The person will receive the reason. Any other active booking restrictions still apply.',
     liftDone: 'Restriction lifted',
   },
 );

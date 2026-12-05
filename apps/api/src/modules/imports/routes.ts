@@ -11,6 +11,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { AppContext } from '../../context.ts';
 import { sendCsv } from '../../http/csv.ts';
+import { csvUpload, fileDownload } from '../../http/openapi.ts';
 import { actorOf, requireAuth } from '../../http/request.ts';
 import { AppError } from '../../lib/errors.ts';
 import { loadAccess, requireAdministrator, requireSchoolAdmin } from '../access/access.ts';
@@ -40,7 +41,7 @@ export function importRoutes(ctx: AppContext): FastifyPluginAsyncZod {
   return async (app) => {
     app.get(
       '/admin/import/:kind/template.csv',
-      { schema: { params: KindParams } },
+      { config: fileDownload('text/csv'), schema: { params: KindParams } },
       async (req, reply) => {
         const access = await loadAccess(ctx.db, requireAuth(req).user.id);
         if (req.params.kind === 'users') requireSchoolAdmin(access);
@@ -52,7 +53,7 @@ export function importRoutes(ctx: AppContext): FastifyPluginAsyncZod {
     );
     app.post(
       '/admin/import/:kind/preview',
-      { schema: { params: KindParams, response: { 200: ImportPreview } } },
+      { config: csvUpload, schema: { params: KindParams, response: { 200: ImportPreview } } },
       async (req) => {
         const viewerId = requireAuth(req).user.id;
         const file = await uploadedFile(req);
@@ -64,6 +65,7 @@ export function importRoutes(ctx: AppContext): FastifyPluginAsyncZod {
     app.post(
       '/admin/import/:kind/apply',
       {
+        config: csvUpload,
         schema: {
           params: KindParams,
           querystring: ImportApplyQuery,

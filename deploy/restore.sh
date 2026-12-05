@@ -128,10 +128,33 @@ if ! $drill && ! $yes; then
   [ "$answer" = restore ] || { echo "已取消"; exit 1; }
 fi
 
+# Reuse the business database's UTF-8 collation, then the template's, or portable C.
+# Keep the chosen settings through the drop so the drill uses the same locale as production.
+restore_locale=$(dc exec -T db psql -U rooms -d postgres -qtAX -v ON_ERROR_STOP=1 <<'SQL'
+select coalesce((
+  select format('lc_collate %L lc_ctype %L %s', datcollate, datctype,
+    case datlocprovider
+      when 'c' then 'locale_provider libc'
+      when 'b' then format('locale_provider builtin builtin_locale %L', datlocale)
+      when 'i' then format('locale_provider icu icu_locale %L', datlocale) ||
+        case when daticurules is null then '' else format(' icu_rules %L', daticurules) end
+    end)
+  from pg_database
+  where datname in ('rooms', 'template0') and encoding = pg_char_to_encoding('UTF8')
+  order by (datname = 'rooms') desc limit 1
+), 'locale_provider libc locale ''C''');
+SQL
+)
+create_restore_db() {
+  dc exec -T db psql -U rooms -d postgres -qX -v ON_ERROR_STOP=1 -v dbname="$1" <<SQL
+create database :"dbname" template template0 encoding 'UTF8' $restore_locale;
+SQL
+}
+
 candidate="rooms_restore_drill_$(printf '%s' "${work##*.}" | tr '[:upper:]' '[:lower:]')"
 echo "恢复前核验，使用临时库 $candidate …"
 # Arm cleanup only after this run creates the database. A collision fails safely.
-dc exec -T db createdb -U rooms "$candidate"
+create_restore_db "$candidate"
 drill_db=$candidate
 started=$(date +%s)
 restore_into "$drill_db"
@@ -149,7 +172,8 @@ echo "停止 api 和 worker …"
 dc stop api worker
 echo "恢复数据库 …"
 dc exec -T db psql -U rooms -d postgres -qX -v ON_ERROR_STOP=1 -c 'set client_min_messages = warning' \
-  -c 'drop database if exists rooms with (force)' -c 'create database rooms'
+  -c 'drop database if exists rooms with (force)'
+create_restore_db rooms
 restore_into rooms
 compare_counts rooms
 echo "恢复上传的照片 …"

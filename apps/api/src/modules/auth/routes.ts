@@ -94,7 +94,7 @@ export function authRoutes(ctx: AppContext): FastifyPluginAsyncZod {
   return async (app) => {
     app.get(
       '/auth/session',
-      { schema: { response: { 200: SessionResponse } } },
+      { schema: { security: [{ session: [] }, {}], response: { 200: SessionResponse } } },
       async (req, reply) => {
         if (!req.auth && req.cookies[names.session]) clearSessionCookie(ctx, reply);
         const session = req.auth
@@ -107,7 +107,7 @@ export function authRoutes(ctx: AppContext): FastifyPluginAsyncZod {
     app.post(
       '/auth/login',
       {
-        schema: { body: LoginRequest, response: { 200: SessionResponse } },
+        schema: { security: [], body: LoginRequest, response: { 200: SessionResponse } },
         config: { csrfExempt: true, rateLimit: { max: 20, timeWindow: 60_000 } },
       },
       async (req, reply) => {
@@ -120,7 +120,7 @@ export function authRoutes(ctx: AppContext): FastifyPluginAsyncZod {
 
     app.post(
       '/auth/logout',
-      { schema: { response: { 200: LogoutResponse } } },
+      { schema: { security: [{ session: [] }, {}], response: { 200: LogoutResponse } } },
       async (req, reply) => {
         clearSessionCookie(ctx, reply);
         const auth = req.auth;
@@ -137,7 +137,10 @@ export function authRoutes(ctx: AppContext): FastifyPluginAsyncZod {
     app.get(
       '/auth/sso/start',
       {
-        schema: { querystring: z.object({ returnTo: z.string().max(2000).optional() }) },
+        schema: {
+          security: [],
+          querystring: z.object({ returnTo: z.string().max(2000).optional() }),
+        },
         config: { rateLimit: { max: 30, timeWindow: 60_000 } },
       },
       async (req, reply) => {
@@ -162,7 +165,12 @@ export function authRoutes(ctx: AppContext): FastifyPluginAsyncZod {
 
     app.get(
       '/auth/sso/callback',
-      { schema: { querystring: z.looseObject({ state: z.string().max(512).optional() }) } },
+      {
+        schema: {
+          security: [],
+          querystring: z.looseObject({ state: z.string().max(512).optional() }),
+        },
+      },
       async (req, reply) => {
         const sso = ctx.sso;
         const ssoConfig = ctx.config.auth.sso;

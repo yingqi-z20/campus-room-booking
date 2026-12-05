@@ -20,6 +20,7 @@ import {
   type Access,
 } from '../access/access.ts';
 import { audit } from '../audit/audit.ts';
+import { keyedRoomCodes, roomCodeKey } from '../rooms/codes.ts';
 import { campusToday, currentAssignments } from '../rooms/service.ts';
 import { loadSettings } from '../settings/service.ts';
 import { counts, type Planned } from './plan.ts';
@@ -41,6 +42,7 @@ type Column =
 interface ExistingRoom {
   id: string;
   code: string;
+  code_key: string;
   name: string;
   name_en: string | null;
   campus_id: string;
@@ -86,8 +88,18 @@ const MAX_TAGS = 50;
 const sameList = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((x, i) => x === b[i]);
 
-function lowerCodes(sheet: Sheet<Column>): string[] {
-  return [...new Set(sheet.rows.map((r) => r.values.code.toLowerCase()).filter(Boolean))];
+const storedCodeKey = roomCodeKey(sql`code`);
+
+async function roomCodeKeys(q: Queryable, sheet: Sheet<Column>) {
+  const rows = await q.query<{ code: string; code_key: string }>(
+    keyedRoomCodes(sheet.rows.map((row) => row.values.code)),
+  );
+  return new Map(rows.map((row) => [row.code, row.code_key]));
+}
+
+function matchingRoomCodes(keys: ReadonlyMap<string, string>) {
+  return sql`(code = any(${sql.param([...keys.keys()])}::text[])
+           or ${storedCodeKey} = any(${sql.param([...new Set(keys.values())])}::text[]))`;
 }
 
 async function planRooms(
@@ -95,15 +107,15 @@ async function planRooms(
   ctx: AppContext,
   access: Access,
   sheet: Sheet<Column>,
+  keys: ReadonlyMap<string, string>,
 ): Promise<Planned<RoomOp> & { existingRoomIds: string[] }> {
-  const codes = lowerCodes(sheet);
   const [existing, campuses, buildings, departments, tags, templates] = await Promise.all([
     q.query<ExistingRoom>(sql`
-      select r.id, r.code, r.name, r.name_en, r.campus_id, r.building_id, r.department_id,
-             r.floor, r.capacity, r.description,
+      select r.id, r.code, ${storedCodeKey} as code_key, r.name, r.name_en, r.campus_id,
+             r.building_id, r.department_id, r.floor, r.capacity, r.description,
              coalesce((select array_agg(t.tag_id order by t.tag_id) from room_tags t
                        where t.room_id = r.id), '{}') as tag_ids
-      from rooms r where lower(r.code) = any(${sql.param(codes)}::text[])`),
+      from rooms r where ${matchingRoomCodes(keys)}`),
     q.query<Named>(sql`select id, code, name, name_en from campuses`),
     q.query<Building>(sql`select id, code, name, name_en, campus_id from buildings`),
     q.query<Named>(sql`select id, code, name, name_en from departments`),
@@ -123,29 +135,27 @@ async function planRooms(
       and t.department_id is not null`);
 
   const exact = new Map(existing.map((r) => [r.code, r]));
-  const folded = new Map<string, ExistingRoom[]>();
-  for (const r of existing) {
-    const key = r.code.toLowerCase();
-    folded.set(key, [...(folded.get(key) ?? []), r]);
-  }
-  const findRoom = (code: string) => {
-    const hit = exact.get(code);
-    if (hit) return hit;
-    const candidates = folded.get(code.toLowerCase()) ?? [];
-    return candidates.length === 1 ? candidates[0] : undefined;
-  };
+  const folded = Map.groupBy(existing, (r) => r.code_key);
   const seen = new Map<string, number>();
 
   const rows = sheet.rows.map((row) => {
     const v = row.values;
     const issues: ImportIssue[] = [];
     const code = Code.safeParse(v.code);
+    const key = keys.get(v.code) ?? v.code;
+    const previousLine = seen.get(key);
     if (!v.code) issues.push(issue('REQUIRED', 'code'));
     else if (!code.success) issues.push(issue('INVALID', 'code', v.code));
-    else if (seen.has(code.data.toLowerCase())) {
-      issues.push(issue('DUPLICATE_ROW', 'code', String(seen.get(code.data.toLowerCase()))));
-    } else seen.set(code.data.toLowerCase(), row.line);
-    const current = code.success ? findRoom(code.data) : undefined;
+    else if (previousLine !== undefined) {
+      issues.push(issue('DUPLICATE_ROW', 'code', String(previousLine)));
+    } else seen.set(key, row.line);
+    const exactMatch = exact.get(v.code);
+    const candidates = folded.get(key) ?? [];
+    if (code.success && !exactMatch && candidates.length > 1) {
+      issues.push(issue('AMBIGUOUS_ROOM_CODE', 'code', v.code));
+      return { line: row.line, key: v.code, action: 'error' as const, changes: [], issues };
+    }
+    const current = code.success ? (exactMatch ?? candidates[0]) : undefined;
     if (current && !canAdministerDepartment(access, current.department_id)) {
       issues.push(issue('FORBIDDEN', 'code', v.code));
     }
@@ -354,7 +364,9 @@ export async function previewRoomImport(
 ): Promise<ImportPreview> {
   const access = await loadAccess(q, viewerId);
   requireAdministrator(access);
-  return (await planRooms(q, ctx, access, readSheet('rooms', file))).preview;
+  const sheet = readSheet('rooms', file);
+  const keys = await roomCodeKeys(q, sheet);
+  return (await planRooms(q, ctx, access, sheet, keys)).preview;
 }
 
 /**
@@ -372,14 +384,14 @@ export async function applyRoomImport(
   return ctx.db.tx(
     async (tx) => {
       requireAdministrator(await loadAccess(tx, actor.userId));
+      const keys = await roomCodeKeys(tx, sheet);
       const locked = await tx.query<{ id: string; department_id: string }>(sql`
-        select id, department_id from rooms
-        where lower(code) = any(${sql.param(lowerCodes(sheet))}::text[])
+        select id, department_id from rooms where ${matchingRoomCodes(keys)}
         order by id for no key update`);
       // After the locks, so that it sees a role taken away while this waited for them.
       const access = await loadAccess(tx, actor.userId);
       requireAdministrator(access);
-      const { preview, ops, existingRoomIds } = await planRooms(tx, ctx, access, sheet);
+      const { preview, ops, existingRoomIds } = await planRooms(tx, ctx, access, sheet, keys);
       if (preview.token === null) {
         throw new AppError('IMPORT_INVALID', {
           params: { count: preview.problems.length + preview.counts.error },

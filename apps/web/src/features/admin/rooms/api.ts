@@ -1,11 +1,12 @@
-import type {
-  AdminRoomDetail,
-  CreateRoomRequest,
-  RoomPhoto,
-  RoomSummary,
-  TemplateFamily,
-  UpdateRoomRequest,
-  UpdateRulesRequest,
+import {
+  ROOM_PHOTO_UPLOAD_FIELD,
+  type AdminRoomDetail,
+  type CreateRoomRequest,
+  type RoomPhoto,
+  type RoomSummary,
+  type TemplateFamily,
+  type UpdateRoomRequest,
+  type UpdateRulesRequest,
 } from '@rooms/shared/contracts';
 import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../../lib/api.ts';
@@ -90,7 +91,7 @@ export function useRoomPhoto(id: string) {
   const upload = useMutation({
     mutationFn: (file: File) => {
       const form = new FormData();
-      form.append('photo', file);
+      form.append(ROOM_PHOTO_UPLOAD_FIELD, file);
       return api.put<{ photo: NonNullable<RoomSummary['photo']> }>(
         `/admin/rooms/${id}/photo`,
         form,
@@ -116,7 +117,7 @@ export function useRoomGallery(id: string) {
   const add = useMutation({
     mutationFn: (file: File) => {
       const form = new FormData();
-      form.append('photo', file);
+      form.append(ROOM_PHOTO_UPLOAD_FIELD, file);
       return api.post<{ photo: RoomPhoto }>(`/admin/rooms/${id}/gallery`, form);
     },
     meta: { quietErrors: true },

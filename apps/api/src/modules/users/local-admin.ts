@@ -1,6 +1,7 @@
+import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from '@rooms/shared/contracts';
 import { sql, type Database } from '../../db/client.ts';
 import { uuidv7 } from '../../lib/ids.ts';
-import { hashPassword } from '../../lib/password.ts';
+import { hashPassword, passwordProblem } from '../../lib/password.ts';
 import { audit } from '../audit/audit.ts';
 import { destroyUserSessions } from '../auth/sessions.ts';
 
@@ -16,6 +17,15 @@ export async function createLocalAdmin(
   db: Database,
   input: { username: string; name: string; password: string },
 ): Promise<{ userId: string; created: boolean }> {
+  const rule = passwordProblem(input.password, input.username);
+  if (rule) {
+    throw new LocalAdminError(
+      `密码不符合要求（${rule}）。长度须为 ${MIN_PASSWORD_LENGTH} 到 ${MAX_PASSWORD_LENGTH} 个 Unicode 码点，` +
+        '忽略大小写后至少有 5 种字符，不得包含长度达到 3 个 UTF-16 编码单元的用户名。' +
+        ` (Use ${MIN_PASSWORD_LENGTH} to ${MAX_PASSWORD_LENGTH} Unicode code points, ` +
+        'at least 5 distinct characters, and no username of 3 or more UTF-16 code units, ignoring case.)',
+    );
+  }
   const hash = await hashPassword(input.password);
   return db.tx(async (tx) => {
     const existing = await tx.one<{ id: string; has_identity: boolean }>(sql`

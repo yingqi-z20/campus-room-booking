@@ -117,7 +117,8 @@ export const catalogAdmin = defineMessages(
       blockedTitle: '不能删除「{name}」',
       campuses: '这个校区还有 {usage}。请先把它们移到其他校区。',
       buildings: '这栋楼宇里还有 {usage}。请先把房间移到其他楼宇。',
-      departments: '这个院系还有 {usage}。请先把它们改到其他院系。',
+      departments:
+        '这个院系还有 {usage}。须先迁出房间和成员、撤销院系管理员授权。院系专属模板会保留归属，归档后仍会阻止删除。',
       gotIt: '知道了',
       done: '已删除',
     },
@@ -245,7 +246,8 @@ export const catalogAdmin = defineMessages(
       blockedTitle: '“{name}” cannot be deleted',
       campuses: 'The campus still has {usage}. Move them to another campus first.',
       buildings: 'The building still has {usage}. Move the rooms to another building first.',
-      departments: 'The department still has {usage}. Move them to another department first.',
+      departments:
+        'The department still has {usage}. Reassign its rooms and members and revoke its administrator roles. Department templates prevent deletion even after archiving.',
       gotIt: 'OK',
       done: 'Deleted',
     },

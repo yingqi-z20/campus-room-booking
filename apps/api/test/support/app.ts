@@ -223,11 +223,24 @@ export async function lockWaiters(t: TestApp, count = 1): Promise<void> {
   throw new Error(`fewer than ${count} statements are waiting for a lock`);
 }
 
-/** A multipart/form-data body with one file part named "file". */
-export function multipart(type: string, data: Buffer, filename = 'upload') {
+/** A multipart/form-data body with one file and optional text fields. */
+export function multipart(
+  type: string,
+  data: Buffer,
+  filename = 'upload',
+  field = 'file',
+  fields: Record<string, string> = {},
+) {
   const boundary = `----rooms${randomToken(8)}`;
+  const text = Object.entries(fields)
+    .map(
+      ([name, value]) =>
+        `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
+    )
+    .join('');
   const head = Buffer.from(
-    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
+    text +
+      `--${boundary}\r\nContent-Disposition: form-data; name="${field}"; filename="${filename}"\r\n` +
       `Content-Type: ${type}\r\n\r\n`,
   );
   return {

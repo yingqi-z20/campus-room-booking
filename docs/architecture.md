@@ -47,7 +47,43 @@ deploy/              Compose 配置、Caddy 和 nginx 示例、备份和恢复�
 e2e/                 端到端测试（Playwright）
 ```
 
-接口的请求和响应都用 `packages/shared/src/contracts` 里的 Zod 结构定义：服务端用它校验输入、生成 OpenAPI 文档（`<APP_BASE_URL>/api/v1/openapi.json`），网页用从同一份定义推导出的类型，两边的字段不会对不上。输入是否合法以服务端的校验为准，网页的表单只做必要的提示（例如电话号码直接用共用的结构校验）。错误以错误码（如 `STALE_PREVIEW`）加参数返回，提示文字在 `packages/shared/src/i18n`，由网页按用户的语言显示。
+## 接口与文件传输
+
+JSON 业务接口主要使用 `packages/shared/src/contracts` 中的 Zod 定义。服务端按路由校验请求并序列化响应，网页复用这些类型。路由注册时生成接口说明，可从 `<APP_BASE_URL>/api/v1/openapi.json` 获取。业务错误的 JSON 包含 `error.code` 和 `error.requestId`，还可能带 `params`、`issues` 或 `data`。例如 `STALE_PREVIEW` 通过 `data` 返回新的预约预检结果。
+
+文件接口另有传输格式。OpenAPI 将 `multipart/form-data` 的文件字段列为必填项，CSV 导入预览和执行使用 `file`，房间封面和附图使用 `photo`。服务端也兼容自定义文件字段名，并忽略最多 10 个附带的文本字段。上传图片时，文件部分的 `Content-Type` 须为 `image/jpeg`、`image/png` 或 `image/webp`。下载导入模板和统计、预约导出时响应为 `text/csv`（UTF-8，含 BOM），房间照片为 `image/webp`，签到二维码为 `image/svg+xml`。
+
+以下示例在测试站点以校级管理员登录后，在本站浏览器控制台预览一行用户导入。浏览器随同源请求发送会话 Cookie。写请求将当前会话的 `csrfToken` 放入 `X-CSRF-Token` 请求头。浏览器根据 `FormData` 自动生成带 boundary 的 Content-Type。
+
+```js
+const api = new URL('api/v1/', document.baseURI);
+const session = await (await fetch(new URL('auth/session', api))).json();
+const form = new FormData();
+const csv = new Blob(['username,name\nexample.user,示例用户\n'], { type: 'text/csv' });
+form.append('file', csv, 'users.csv');
+
+async function postImport(step) {
+  const response = await fetch(new URL('admin/import/users/' + step, api), {
+    method: 'POST',
+    headers: { 'X-CSRF-Token': session.csrfToken },
+    body: form,
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error.code);
+  return result;
+}
+
+const plan = await postImport('preview');
+console.table(plan.rows);
+```
+
+预览中的 `token` 标识这次导入计划。有错误时它为 `null`。确认预览中每一行的变化后，下列调用会提交同一份 CSV 并实际写入。若返回 `STALE_PLAN`，需重新预览和确认。表格字段及权限见[批量导入](admin.md#批量导入)。
+
+```js
+if (plan.token) {
+  console.log(await postImport('apply?token=' + encodeURIComponent(plan.token)));
+}
+```
 
 ## 数据模型
 
@@ -130,7 +166,7 @@ approved ──> cancelled | revoked
 
 - 房间的管理者（房间管理员、所属院系的管理员、校级管理员）都可以审批。"有新的申请待审批"的通知发给最近的一级：先是这间房已启用的房间管理员，其次是所属院系的管理员，最后是校级管理员。申请人本人不算在内：某一级没有人，或者只有申请人自己（例如房间唯一的管理员给自己申请），就发给下一级。三级都没有别人时不发提醒，申请仍在待审列表里。
 - 一次批量批准时，只在本次选中的申请里按创建时间、再按 id 排序。批准一条后，与它重叠的其他待审申请都会变为“未通过”（`superseded`），包括本次未选中的申请。例如甲先申请、乙后申请，管理员单独批准乙，甲的冲突申请就会被拒绝。批准时重新检查物理约束，预约规则在提交时已经检查过。
-- 拒绝可以附说明；撤销已批准的预约必须填写原因，说明和原因都会通知给申请人。只能撤销尚未开始的场次，已开始的返回 `BOOKING_STARTED`；
+- 拒绝可以附说明，撤销已批准的预约必须填写原因。处理他人的预约时，说明或原因随结果通知发给申请人。管理者人工处理自己的预约时，可在预约记录中查看结果，系统跳过发给本人的结果通知。只能撤销尚未开始的场次，已开始的返回 `BOOKING_STARTED`；
 - 到开始时间还没审批的申请由 worker 标为"已失效"（`expired`）；
 - 房间从“需要审批”改为“自动批准”时，系统按提交顺序重新检查尚未开始的待审申请。符合物理约束的获批，与已批准场次重叠的标为“未通过”。其他无法批准的仍留在待审列表，例如申请后房间缩小了容量，原申请人数已超限且没有时段冲突。管理员仍可处理这类申请，到开始时间由 worker 标为“已失效”。
 - 停用房间时，尚未开始的待审申请以 `room_disabled` 为原因标为“未通过”。尚未开始的已批准预约默认按同一原因撤销，管理员也可以选择保留。受影响的申请人会收到通知。
@@ -191,7 +227,7 @@ approved ──> cancelled | revoked
 ## 登录和安全
 
 - 统一身份认证（OIDC 或 OAuth2）登录，授权码 + PKCE；本地密码只给应急管理员，用 argon2id 保存。细节见 [sso.md](sso.md)；
-- 会话令牌只在 Cookie 里（`HttpOnly`、`Secure`、`SameSite=Lax`），数据库只存哈希；修改数据的请求检查来源（`Origin`，没有这个头时看 `Sec-Fetch-Site`），已登录的会话还要带 CSRF 令牌；
+- 会话令牌由 `HttpOnly`、`SameSite=Lax` Cookie 携带，数据库存其哈希。HTTPS 站点另设 `Secure`。修改数据的 API 请求检查来源（`Origin`，缺少时检查 `Sec-Fetch-Site`）。已登录会话的写请求还须发送 `X-CSRF-Token`，本地密码登录接口豁免此请求头；
 - 按用户（未登录按地址）每分钟限流，计数在各 api 进程的内存里；登录的失败次数、AI 预约助手和测试邮件的每小时上限记在数据库的 `rate_limits` 表里，多个 api 进程共用；
 - 其余见 [operations.md](operations.md#安全)。
 
@@ -199,7 +235,7 @@ approved ──> cancelled | revoked
 
 可选功能（设置 `LLM_*` 才启用），接 OpenAI 兼容的接口。每条消息最多和大模型来回两轮：
 
-1. 服务端把当前提问、最近最多 6 条对话记录、校区当天的日期，以及校区和标签列表发给大模型，并提供工具 `find_rooms`。模型可以追问缺少的信息，也可以给出日期、时间段、人数、时长、设备标签、校区和最多 5 个关键词（如“安静”“钢琴”）。第一轮模型请求失败时，用户会看到服务暂不可用的提示。
+1. 服务端把当前提问、最近最多 6 条对话记录、校区当天的日期，以及校区和标签列表发给大模型，并提供工具 `find_rooms`。校区和标签各按排序值、编号取前 200 项，助手只能按这两份列表中的项目筛选；超出范围可用房间目录查找。模型可以追问缺少的信息，也可以给出日期、时间段、人数、时长、设备标签、校区和最多 5 个关键词（如“安静”“钢琴”）。第一轮模型请求失败时，用户会看到服务暂不可用的提示。
 2. 服务端先按启用状态、容量、校区及设备筛房间，再按名称或简介命中的关键词数从多到少、容量从小到大取最多 300 间。随后才计算这些房间的开放时段，并对每个时段单独执行预约预检。助手没有找到选项时，可以改用房间目录查空闲时段，或缩小校区等筛选范围后再问。服务端从可申请的时段里选最多 12 个候选，优先覆盖不同房间，并把候选序号、房间编号和名称、时间、位置、座位数、设备、审批方式、重叠的其他待审申请数及房间简介（每种语言最多 280 字）发给模型。
 3. 模型通过 `show_options` 从候选中挑最多 6 个编号并给出说明。服务端只采用有效编号，空列表表示模型没有选中合适的候选。如果这轮超时、调用失败或只给出无效编号，页面展示服务端选出的最多 6 个时段。
 
@@ -231,6 +267,8 @@ approved ──> cancelled | revoked
 - 邮件不做深色（交给邮件客户端），按钮和链接用同样的清华紫；模拟身份源的页面也用这套颜色，深浅跟随系统。
 
 ## 测试
+
+先按[测试和检查](../README.md#测试和检查)在运行命令的终端指定专用 PostgreSQL 实例。集成测试会清理旧模板与测试克隆，端到端测试会强制删除并重建固定名称的桌面和手机测试库。容量抽查默认强制删除并重建 `CAPACITY_DATABASE_URL` 指定的库，`--reuse` 仍会写入数据。容量测试与其他测试要用不同库名。
 
 ```bash
 pnpm test          # 单元和集成测试（vitest）

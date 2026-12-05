@@ -61,9 +61,15 @@ export const SessionResponse = z.object({
 });
 export type SessionResponse = z.infer<typeof SessionResponse>;
 
+/** Password length bounds are measured in Unicode code points. */
+export const MIN_PASSWORD_LENGTH = 12;
+export const MAX_PASSWORD_LENGTH = 256;
+const Password = z.string().max(MAX_PASSWORD_LENGTH);
+export const NewPassword = Password.min(MIN_PASSWORD_LENGTH);
+
 export const LoginRequest = z.object({
   username: RequiredText(64),
-  password: z.string().min(1).max(256),
+  password: Password.min(1),
 });
 export type LoginRequest = z.infer<typeof LoginRequest>;
 
@@ -82,6 +88,6 @@ export const UpdateMeRequest = z.object({
 export type UpdateMeRequest = z.input<typeof UpdateMeRequest>;
 
 export const ChangePasswordRequest = z.object({
-  current: z.string().min(1).max(256),
-  next: z.string().min(12).max(256),
+  current: Password.min(1),
+  next: NewPassword,
 });

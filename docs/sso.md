@@ -23,7 +23,7 @@
 - 退出后的返回地址（post-logout redirect URI，OIDC 单点退出用）：`<APP_BASE_URL>/`；
 - 授权码模式，带 PKCE（S256）。授权响应使用 `query` 模式，浏览器以 GET 回调，查询参数包含 `code` 和 `state`。回调路由仅接受 GET，请确认身份源没有为这个客户端指定 `form_post`；
 - 有客户端密钥时用 `client_secret_basic` 认证，没有密钥时按公共客户端处理；
-- OIDC 默认请求 `openid profile email`，OAuth2 默认请求 GitLab 读取当前用户资料所用的 `read_user`。其他身份源可通过 `SSO_SCOPES` 指定所需权限。[GitLab 权限说明](https://docs.gitlab.com/integration/oauth_provider/)
+- OIDC 默认请求 `openid profile email`，OAuth2 默认请求 GitLab 读取当前用户资料所用的 `read_user`。`SSO_SCOPES` 有值时会替换整份默认列表。OIDC 必须保留独立的小写 `openid`，否则启动时会报告配置错误。例如，校方另外要求名为 `department` 的权限时，填写 `SSO_SCOPES=openid profile email department`。OAuth2 按身份源的要求填写。[GitLab 权限说明](https://docs.gitlab.com/integration/oauth_provider/)
 
 向对方要：
 
@@ -93,14 +93,14 @@ OIDC 的发现文档在第一次登录时获取，之后缓存在 api 进程里�
 
 ### 已有账号升级
 
-显式配置的字段、类型和权限优先。第一个版本里，OAuth2 模式的默认值和 OIDC 相同：唯一标识取 `sub`，用户名取 `preferred_username`，权限是 `openid profile email`；唯一标识是 JSON 字符串或数字都接受，数字转成文本保存（`42` 存为 `"42"`）。现在 OAuth2 的默认值按GitLab 设定（`id`、`username`、`read_user`），并新增 `SSO_OAUTH2_SUBJECT_TYPE`（默认 `number`），只接受设定的那一种 JSON 类型。已有 OAuth2 站点升级前：
+显式配置的字段、类型和权限优先。第一个版本里，OAuth2 模式的默认值和 OIDC 相同：唯一标识取 `sub`，用户名取 `preferred_username`，权限是 `openid profile email`；唯一标识是 JSON 字符串或数字都接受，数字转成文本保存（`42` 存为 `"42"`）。现在 OAuth2 的默认值按 GitLab 设定（`id`、`username`、`read_user`），并新增 `SSO_OAUTH2_SUBJECT_TYPE`（默认 `number`），只接受设定的那一种 JSON 类型。已有 OAuth2 站点升级前：
 
 - 字段名和权限保持原来实际用的。原来没有写出这几个变量的，显式设置 `SSO_CLAIM_SUBJECT=sub`、`SSO_CLAIM_USERNAME=preferred_username` 和 `SSO_SCOPES=openid profile email`；写了的照旧保留。
-- `SSO_OAUTH2_SUBJECT_TYPE` 按身份源用户信息里唯一标识的原始 JSON 类型设，已经写出字段映射的站点也要设：`{"sub":42}` 设 `number`，`{"sub":"00042"}` 设 `string`。这样保存的标识和旧版本相同，已有账号照常关联；设错了，登录会被拒绝，提示“身份源返回的账号信息格式无效”（`SSO_INVALID_CLAIM`）。
+- `SSO_OAUTH2_SUBJECT_TYPE` 按身份源用户信息里唯一标识的原始 JSON 类型设，已经写出字段映射的站点也要设：`{"sub":42}` 设 `number`，`{"sub":"00042"}` 设 `string`。类型一致、标识符合上面的格式要求且与已存值相同时，已有账号可照常关联。类型不符或值超出格式限制时，登录会被拒绝，提示“身份源返回的账号信息格式无效”（`SSO_INVALID_CLAIM`）。
 
-准备采用GitLab 默认映射的站点，请清除旧模板中对这些变量的覆盖。OIDC 模式的默认值没有变。
+准备采用 GitLab 默认映射的站点，请清除旧模板中对这些变量的覆盖。OIDC 模式的默认值没有变。
 
-升级前向身份源确认唯一标识和用户名的实际 JSON 类型。若已有账号要更换唯一标识字段或类型，或身份源曾发放会被舍入的学工号、带控制字符或首尾空白的标识，请先用身份源的用户清单核对本地账号归属。
+升级前向身份源核对所有账号的字段类型。如果同一字段对不同用户混用 JSON 数字和字符串，单个 `SSO_OAUTH2_SUBJECT_TYPE` 只能接受其中一种。请身份源先统一输出类型，并逐人比对新标识与 `user_identities.subject`，确认一一对应。特别核对带前导零、曾被舍入的数字、超过 200 个 UTF-16 代码单元的字符串，以及含首尾空白或控制字符的旧标识。更换唯一标识字段或修正旧值也需要这一步。对仍有差异或重复的账号，先与身份源确认归属，再调整关联并验证原预约和权限。
 
 旧版本可能只保存了长 OIDC 标识的前 200 个字符。升级维护窗口内暂停 SSO 登录，备份数据库，用 `docker compose exec db psql -X -U rooms -d rooms` 检查候选记录。长度恰好为 200 的合法标识也会出现在结果中。
 

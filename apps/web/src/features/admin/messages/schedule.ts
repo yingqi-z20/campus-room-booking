@@ -106,7 +106,8 @@ export const schedule = defineMessages(
       templateNone: '没有可用的模板',
       effectiveFrom: '生效日期',
       note: '说明',
-      noteHint: '显示在房间日历上，并随通知发给受影响的申请人，最多 160 字。',
+      noteHint:
+        '最多 160 字。临时调整的说明会显示在日历上。申请被驳回或预约被撤销时，通知中会附上说明。',
       notePlaceholder: '例如：期末考试占用',
       preview: '预览影响',
       needRooms: '请至少选择一个房间',
@@ -256,7 +257,8 @@ export const schedule = defineMessages(
       templateNone: 'No templates available',
       effectiveFrom: 'Effective from',
       note: 'Note',
-      noteHint: 'Shown on the room calendar and sent to affected applicants; up to 160 characters.',
+      noteHint:
+        'Up to 160 characters. Notes for date overrides appear on the calendar. Rejection and revocation notices include the note.',
       notePlaceholder: 'e.g. Used for final exams',
       preview: 'Preview',
       needRooms: 'Choose at least one room',

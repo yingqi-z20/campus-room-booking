@@ -4,6 +4,7 @@ import {
   type AdminRoomDetail,
   type BookingOut,
   type CalendarResponse,
+  type RoomCodeMatches,
   type RoomDetail,
   type RoomPage,
 } from '@rooms/shared/contracts';
@@ -261,6 +262,41 @@ describe('room records', () => {
 });
 
 describe('room list and calendar', () => {
+  it('resolves CSV spellings to an exact or uniquely case-folded bookable room', async () => {
+    const lower = await w.room({ code: 'ä-room' });
+    const upper = await w.room({ code: 'Ä-ROOM' });
+    const street = await w.room({ code: 'Straße' });
+    await w.room({ code: 'STRASSE', enabled: false });
+    const res = await user.client.post(`${API}/rooms/resolve-codes`, {
+      codes: ['ä-room', 'Ä-ROOM', 'Ä-room', 'STRASSE', 'unknown', 'ä-room'],
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const matches = res.json<RoomCodeMatches>();
+    expect(matches).toHaveLength(4);
+    expect(
+      Object.fromEntries(matches.map(({ requested, room }) => [requested, room?.id ?? null])),
+    ).toEqual({
+      'ä-room': lower,
+      'Ä-ROOM': upper,
+      'Ä-room': null,
+      STRASSE: street,
+    });
+  });
+
+  it('matches a 64-character room code by its fully expanded spelling', async () => {
+    const code = 'ﬃ'.repeat(64);
+    const requested = 'FFI'.repeat(64);
+    const id = await w.room({ code });
+
+    const resolved = await user.client.post(`${API}/rooms/resolve-codes`, { codes: [requested] });
+    expect(resolved.statusCode, resolved.body).toBe(200);
+    expect(resolved.json<RoomCodeMatches>()).toMatchObject([{ requested, room: { id, code } }]);
+
+    const listed = await user.client.get(`${API}/rooms?codes=${requested}`);
+    expect(listed.statusCode, listed.body).toBe(200);
+    expect(listed.json<RoomPage>().items.map((room) => room.id)).toEqual([id]);
+  });
+
   it('filters by text, capacity, tags, scope and free time', async () => {
     const c = await seedCatalog(t.ctx.db);
     const tag = async (code: string) =>
@@ -281,7 +317,7 @@ describe('room list and calendar', () => {
     });
     const small = await w.room({
       ...base,
-      code: 'L-2',
+      code: 'L-2Ä',
       name: '研讨室乙',
       capacity: 10,
       tagIds: [screen, board],
@@ -303,7 +339,9 @@ describe('room list and calendar', () => {
     expect((await list(`q=${encodeURIComponent('研讨')}`)).items.map((r) => r.id)).toEqual([small]);
     expect((await list('q=l-1')).items.map((r) => r.id)).toEqual([big]);
     expect((await list('minCapacity=100')).items.map((r) => r.id)).toEqual([big]);
-    expect((await list('codes=l-2,L-3,nope')).items.map((r) => r.id)).toEqual([small]);
+    expect(
+      (await list(`codes=${encodeURIComponent('l-2ä')},L-3,nope`)).items.map((r) => r.id),
+    ).toEqual([small]);
     expect((await list(`ids=${big},${off}`)).items.map((r) => r.id)).toEqual([big]);
     expect(
       (await list(`ids=${big},${off}&scope=editable`, w.school.client)).items.map((r) => r.id),
@@ -429,7 +467,7 @@ describe('room list and calendar', () => {
 describe('room photos and QR codes', () => {
   it('stores re-encoded photos and serves them to signed-in users', async () => {
     const id = await w.room();
-    const upload = multipart('image/png', await png(1200, 900));
+    const upload = multipart('image/png', await png(1200, 900), 'cover.png', 'coverImage');
     const res = await w.school.client.put(
       `${API}/admin/rooms/${id}/photo`,
       upload.payload,

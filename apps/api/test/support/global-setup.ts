@@ -13,6 +13,8 @@ declare module 'vitest' {
 }
 
 const CLOCK_SQL = new URL('./test-clock.sql', import.meta.url);
+// Exercise Unicode room-code matching even when the database uses ASCII-only casing by default.
+const TEMPLATE_OPTIONS = "template template0 encoding 'UTF8' locale_provider libc locale 'C'";
 
 function migrationsHash(): string {
   const h = createHash('sha256');
@@ -21,7 +23,7 @@ function migrationsHash(): string {
     .sort()) {
     h.update(f).update(readFileSync(join(MIGRATIONS_DIR, f)));
   }
-  h.update(readFileSync(CLOCK_SQL)).update(TEST_CAMPUS_TZ);
+  h.update(readFileSync(CLOCK_SQL)).update(TEST_CAMPUS_TZ).update(TEMPLATE_OPTIONS);
   return h.digest('hex').slice(0, 12);
 }
 
@@ -48,7 +50,7 @@ export default async function setup(project: TestProject): Promise<void> {
     if (!existing.rows.some((r) => r.datname === template)) {
       const building = `${template}_building`;
       await admin.query(`drop database if exists "${building}" with (force)`);
-      await admin.query(`create database "${building}"`);
+      await admin.query(`create database "${building}" ${TEMPLATE_OPTIONS}`);
       const pool = new pg.Pool({ connectionString: databaseUrl(building), max: 2 });
       try {
         await runMigrations(pool, TEST_CAMPUS_TZ);

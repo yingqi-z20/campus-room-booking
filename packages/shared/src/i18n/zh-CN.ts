@@ -143,6 +143,8 @@ export const zhCN = {
     DUPLICATE_ROW: '与第 {value} 行重复',
     UNKNOWN: '找不到「{column}」“{value}”',
     AMBIGUOUS: '「{column}」“{value}”匹配到多项，请改用编号',
+    AMBIGUOUS_ROOM_CODE:
+      '房间编号“{value}”忽略大小写后匹配到多间房，请按目标房间原编号的大小写填写',
     MISMATCH: '楼宇不属于所填校区',
     NOT_APPLICABLE: '开放时段模板不适用于该院系',
     FORBIDDEN: '你无权管理该院系的房间',

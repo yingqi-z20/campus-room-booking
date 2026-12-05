@@ -6,7 +6,8 @@ import { AppError } from '../lib/errors.ts';
 import { safeEqual } from '../lib/ids.ts';
 import { resolveSession } from '../modules/auth/sessions.ts';
 
-const UNSAFE = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+export const CSRF_METHODS = ['post', 'put', 'patch', 'delete'] as const;
+const UNSAFE = new Set(CSRF_METHODS.map((method) => method.toUpperCase()));
 
 declare module 'fastify' {
   interface FastifyContextConfig {

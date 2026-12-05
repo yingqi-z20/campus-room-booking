@@ -32,7 +32,7 @@ export const roomAdmin = defineMessages(
     },
     form: {
       code: '房间编号',
-      codeHint: '在导入文件和签到链接中标识房间。可用字母、数字、点、下划线和连字符。',
+      codeHint: '导入时按编号匹配。最多 64 个字符，可用文字（含汉字）、数字、点、下划线和连字符。',
       name: '名称',
       nameEn: '英文名称',
       nameEnHint: '英文界面显示；留空时显示中文名称。',
@@ -56,7 +56,7 @@ export const roomAdmin = defineMessages(
       enabled: '创建后立即开放预约',
       enabledHint: '关闭时房间暂不出现在目录中，可以稍后在房间页面启用。',
       choose: '请选择',
-      invalidCode: '只能用字母、数字、点、下划线和连字符，并以字母或数字开头',
+      invalidCode: '请用文字或数字开头，其余可含点、下划线和连字符，最多 64 个字符',
       duplicateCode: '已有房间使用这个编号',
       invalidNumber: '请输入 {min}–{max} 之间的整数',
       save: '保存',
@@ -132,11 +132,12 @@ export const roomAdmin = defineMessages(
       managersNone: '没有单独指定，由院系管理员管理。',
       managersEdit: '管理',
       disableTitle: '停用 {name}？',
-      disableBody: '停用后房间不再出现在目录中，也不能预约。',
-      disablePending_one: '{count} 个尚未开始的待审批申请会被驳回。',
-      disablePending_other: '{count} 个尚未开始的待审批申请会被驳回。',
-      disableApproved_one: '已批准且尚未开始的预约（{count} 个）：',
-      disableApproved_other: '已批准且尚未开始的预约（{count} 个）：',
+      disableBody:
+        '停用后房间移出目录，停止接受预约。下方数量来自最近加载的房间资料，所选处理方式也适用于此后新增或获批、停用时尚未开始的场次。',
+      disablePending_one: '待审批 {count} 场。停用时将驳回全部尚未开始的申请。',
+      disablePending_other: '待审批 {count} 场。停用时将驳回全部尚未开始的申请。',
+      disableApproved_one: '已批准且尚未开始的预约（{count} 场）',
+      disableApproved_other: '已批准且尚未开始的预约（{count} 场）',
       policyRevoke: '撤销并通知申请人',
       policyKeep: '保留',
       enableTitle: '启用 {name}？',
@@ -219,7 +220,7 @@ export const roomAdmin = defineMessages(
     form: {
       code: 'Room code',
       codeHint:
-        'Identifies the room in import files and check-in links. Letters, digits, dots, underscores and hyphens.',
+        'Identifies the room in imports. Up to 64 characters: letters (including Chinese characters), numbers, dots, underscores and hyphens.',
       name: 'Name',
       nameEn: 'English name',
       nameEnHint: 'Shown in English; the Chinese name is used when empty.',
@@ -244,7 +245,7 @@ export const roomAdmin = defineMessages(
       enabledHint: 'When off, the room stays out of the directory until you enable it.',
       choose: 'Choose…',
       invalidCode:
-        'Use letters, digits, dots, underscores and hyphens, starting with a letter or digit',
+        'Use up to 64 letters, numbers, dots, underscores or hyphens. Start with a letter or number.',
       duplicateCode: 'Another room already uses this code',
       invalidNumber: 'Enter a whole number from {min} to {max}',
       save: 'Save',
@@ -325,9 +326,12 @@ export const roomAdmin = defineMessages(
       managersNone: 'None assigned; department administrators manage it.',
       managersEdit: 'Manage',
       disableTitle: 'Disable {name}?',
-      disableBody: 'The room leaves the directory and cannot be booked.',
-      disablePending_one: '{count} upcoming request waiting for approval will be rejected.',
-      disablePending_other: '{count} upcoming requests waiting for approval will be rejected.',
+      disableBody:
+        'Disabling the room removes it from the directory and stops new bookings. The counts can change after the room details load. Your choice applies to all upcoming bookings approved when the room is disabled.',
+      disablePending_one:
+        '{count} pending request. Disabling the room rejects all upcoming requests still pending.',
+      disablePending_other:
+        '{count} pending requests. Disabling the room rejects all upcoming requests still pending.',
       disableApproved_one: 'Approved upcoming booking ({count}):',
       disableApproved_other: 'Approved upcoming bookings ({count}):',
       policyRevoke: 'Revoke and notify the applicants',

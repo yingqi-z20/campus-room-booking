@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
+import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from '@rooms/shared/contracts';
 import { ConfigError, loadConfig, type AppConfig } from './config.ts';
 import { Database } from './db/client.ts';
 import { assertSchemaReady, runMigrations, SchemaError } from './db/migrate.ts';
@@ -21,6 +22,7 @@ const HELP = `空间预约系统命令行 · Space Booking CLI
       --name <name>          显示名称 Display name (default: 系统管理员)
       --password-stdin       从标准输入读取密码；否则生成随机密码并只显示一次
                              Read the password from stdin; otherwise a random one is printed once
+                             自选密码长度 / Password length: ${MIN_PASSWORD_LENGTH}–${MAX_PASSWORD_LENGTH} Unicode 码点 / code points
   seed:demo                  向空库灌入演示数据（校区、院系、房间、演示用户与预约）
                              Fill an empty database with demo data (campuses, rooms, people, bookings)
   worker:health              后台进程两分钟内有心跳则退出码为 0（供容器健康检查）
@@ -58,20 +60,10 @@ async function adminCreate(config: AppConfig, db: Database, args: string[]): Pro
   }
   await assertSchemaReady(db.pool, config.campusTz);
 
-  let password: string;
   const fromStdin = values['password-stdin'] === true;
-  if (fromStdin) {
-    password = (await readStdin()).replace(/\r?\n$/, '');
-    const rule = passwordProblem(password, username);
-    if (rule) {
-      throw new UsageError(
-        `密码不符合要求（${rule}）：至少 12 位、不含用户名、不过于简单 ` +
-          '(at least 12 characters, not containing the username, not too simple)',
-      );
-    }
-  } else {
-    password = generatePassword(username);
-  }
+  const password = fromStdin
+    ? (await readStdin()).replace(/\r?\n$/, '')
+    : generatePassword(username);
 
   const name = values.name?.trim() || '系统管理员';
   const { created } = await createLocalAdmin(db, { username, name, password });

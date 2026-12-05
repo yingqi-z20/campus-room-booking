@@ -7,7 +7,7 @@ import {
   type Span,
   type WeekParity,
 } from '@rooms/shared';
-import type { CatalogResponse, RoomSummary } from '@rooms/shared/contracts';
+import type { CatalogResponse } from '@rooms/shared/contracts';
 import { Download, FileUp, ListPlus, Plus, X } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
@@ -582,10 +582,18 @@ function RepeatFields({
 }
 
 const MAX_PROBLEMS_SHOWN = 20;
+const CSV_PROBLEM_MESSAGES = {
+  columns: 'booking.add.csvColumns',
+  day: 'booking.add.csvDay',
+  time: 'booking.add.csvTime',
+  span: 'booking.add.csvSpan',
+  room: 'booking.add.csvRoom',
+  ambiguous: 'booking.add.csvRoomAmbiguous',
+} as const;
 
 interface CsvChecked {
   rows: CartRow[];
-  rooms: RoomSummary[];
+  rooms: CartRoom[];
   problems: CsvProblem[];
   empty: boolean;
 }
@@ -603,15 +611,9 @@ function CsvForm() {
 
   const problemText = (p: CsvProblem): string => {
     const message =
-      p.kind === 'columns'
-        ? t('booking.add.csvColumns')
-        : p.kind === 'day'
-          ? t('booking.add.csvDay', { value: p.value })
-          : p.kind === 'time'
-            ? t('booking.add.csvTime', { value: p.value })
-            : p.kind === 'span'
-              ? t('booking.add.csvSpan')
-              : t('booking.add.csvRoom', { value: p.value });
+      'value' in p
+        ? t(CSV_PROBLEM_MESSAGES[p.kind], { value: p.value })
+        : t(CSV_PROBLEM_MESSAGES[p.kind]);
     return t('booking.add.csvLine', { line: p.line, message });
   };
 
@@ -619,20 +621,23 @@ function CsvForm() {
     const parsed = parseBookingCsv(content);
     setChecking(true);
     try {
-      const rooms =
-        parsed.sessions.length > 0 ? await roomsByCode(parsed.sessions.map((s) => s.code)) : [];
-      const byCode = new Map(rooms.map((r) => [r.code.toLowerCase(), r]));
+      const byCode = await roomsByCode(parsed.sessions.map((s) => s.code));
       const problems: CsvProblem[] = [...parsed.problems];
       const rows: CartRow[] = [];
       for (const s of parsed.sessions) {
-        const room = byCode.get(s.code.toLowerCase());
+        const room = byCode.get(s.code);
         if (room) rows.push({ roomId: room.id, day: s.day, start: s.start, end: s.end });
-        else problems.push({ line: s.line, kind: 'room', value: s.code });
+        else
+          problems.push({
+            line: s.line,
+            kind: room === null ? 'ambiguous' : 'room',
+            value: s.code,
+          });
       }
       problems.sort((a, b) => a.line - b.line);
       setChecked({
         rows,
-        rooms,
+        rooms: [...byCode.values()].filter((room) => room !== null),
         problems,
         empty: parsed.sessions.length === 0 && parsed.problems.length === 0,
       });

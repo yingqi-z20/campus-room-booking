@@ -2,7 +2,7 @@
  * Capacity spot check (docs/capacity.md):
  *
  *   pnpm capacity [--rooms 5000] [--users 30000] [--bookings 200000] [--reuse]
- *                 [--requests 300] [--concurrency 8] [--api-heap <MB>]
+ *                 [--requests 300] [--concurrency 8] [--api-heap <MB>] [--worker-backlog <N>]
  *
  * 1. Unless --reuse, connects to the same server's postgres maintenance database, forcibly
  *    drops the target database, recreates it, runs migrations and loads seed.sql.
@@ -31,6 +31,7 @@ import {
   AuditQuery,
   MyBookingsQuery,
   NotificationQuery,
+  PreviewResponse,
   RoomListQuery,
   RoomReviewQuery,
   StatsQuery,
@@ -75,6 +76,7 @@ const { values: args } = parseArgs({
     concurrency: { type: 'string', default: '8' },
     reuse: { type: 'boolean', default: false },
     'api-heap': { type: 'string' },
+    'worker-backlog': { type: 'string' },
   },
 });
 const count = (name: string, raw: string, max: number) => {
@@ -90,6 +92,13 @@ const SIZE = {
 const REQUESTS = count('requests', args.requests, 100_000);
 const CONCURRENCY = count('concurrency', args.concurrency, 256);
 const API_HEAP_MB = args['api-heap'] ? count('api-heap', args['api-heap'], 16_384) : null;
+if (args.reuse && args['worker-backlog'] !== undefined) {
+  throw new Error('--worker-backlog requires a fresh seed and cannot be used with --reuse');
+}
+const WORKER_BACKLOG =
+  args['worker-backlog'] === undefined
+    ? 0
+    : count('worker-backlog', args['worker-backlog'], 5_000_000);
 
 const databaseUrl =
   process.env.CAPACITY_DATABASE_URL ?? 'postgres://localhost:5432/rooms_test_capacity';
@@ -120,7 +129,7 @@ async function fill(today: string): Promise<void> {
   await admin.connect();
   try {
     await admin.query(`drop database if exists "${databaseName}" with (force)`);
-    await admin.query(`create database "${databaseName}"`);
+    await admin.query(`create database "${databaseName}" template template0 encoding 'UTF8'`);
   } finally {
     await admin.end();
   }
@@ -134,6 +143,7 @@ async function fill(today: string): Promise<void> {
       'cap.today': today,
       'cap.past_days': 150,
       'cap.future_days': 35,
+      'cap.worker_backlog': WORKER_BACKLOG,
     })
       .map(([k, v]) => `select set_config('${k}', '${String(v)}', false);`)
       .join('\n');
@@ -142,6 +152,18 @@ async function fill(today: string): Promise<void> {
     await pool.query(`${settings}\n${seed}`);
     await pool.query('vacuum (analyze)');
     say(`数据生成与 VACUUM ANALYZE：${((performance.now() - started) / 1000).toFixed(0)} s`);
+    if (WORKER_BACKLOG) {
+      const { rows } = await pool.query<{ pending: number; missed: number }>(`
+        select (select count(*) from bookings
+                where status = 'pending' and starts_at <= app_now()) as pending,
+               (select count(*) from bookings where status = 'approved' and attendance = 'expected'
+                and checkin_closes_at <= app_now()) as missed`);
+      const [due] = rows;
+      if (due)
+        say(
+          `造数后已到期的待审预约有 ${due.pending} 场，已过签到期限且仍待签到的预约有 ${due.missed} 场。`,
+        );
+    }
   } finally {
     await pool.end();
   }
@@ -156,16 +178,22 @@ async function describeData(db: Database): Promise<void> {
     order by c.reltuples desc`);
   const statuses = await db.query<{ status: string; n: number }>(sql`
     select status, count(*) as n from bookings group by status order by n desc`);
-  const total = await db.one<{ size: string }>(
-    sql`select pg_size_pretty(pg_database_size(current_database())) as size`,
-  );
+  const database = await db.one<{ size: string; locale: string }>(sql`
+    select pg_size_pretty(pg_database_size(oid)) as size,
+           concat_ws(', ', pg_encoding_to_char(encoding),
+             case datlocprovider when 'c' then 'libc' when 'i' then 'icu' when 'b' then 'builtin' end,
+             datlocale, 'LC_COLLATE=' || datcollate, 'LC_CTYPE=' || datctype) as locale
+    from pg_database where datname = current_database()`);
+  say('');
+  say(`数据库区域设置：${database?.locale ?? '?'}。`);
   say('');
   say('| 表 | 行数（估计） | 含索引大小 |');
   say('| --- | ---: | ---: |');
   for (const r of rows) say(`| ${r.table} | ${r.rows.toLocaleString('en')} | ${r.size} |`);
   say('');
+  const bookingCount = statuses.reduce((sum, row) => sum + row.n, 0);
   say(
-    `数据库大小 ${total?.size ?? '?'}；预约状态：${statuses.map((s) => `${s.status} ${s.n.toLocaleString('en')}`).join('，')}`,
+    `数据库大小 ${database?.size ?? '?'}，测量前共有 ${bookingCount.toLocaleString('en')} 场预约（${statuses.map((s) => `${s.status} ${s.n.toLocaleString('en')}`).join('，')}）。`,
   );
 }
 
@@ -472,20 +500,31 @@ async function probePlans(db: Database, ctx: AppContext, f: Fixtures): Promise<u
     );
     details.push({ scenario: s.name, wallMs: walls, statements: probe.statements });
   }
-  // Background jobs, as they run every minute (nothing is due in the generated data).
-  for (const [name, job] of [
-    ['后台：过期待审（每分钟）', () => expirePending(ctx)],
-    ['后台：爽约扫描（每分钟）', () => scanNoShows(ctx, { maxUsers: 500 })],
-  ] as const) {
-    const walls: number[] = [];
-    for (let i = 0; i < 5; i++) {
-      const t0 = performance.now();
-      await job();
-      walls.push(performance.now() - t0);
-    }
-    say(`| ${name} | – | – | – | ${ms(median(walls))} | – |`);
-  }
   return details;
+}
+
+async function measureWorkerJobs(ctx: AppContext) {
+  const runs = [];
+  say('');
+  say('| 后台任务 | 轮次 | 耗时 (ms) | 处理结果 |');
+  say('| --- | ---: | ---: | --- |');
+  for (const [name, job] of [
+    ['过期待审', () => expirePending(ctx)],
+    ['爽约扫描', () => scanNoShows(ctx, { maxUsers: 500 })],
+  ] as const) {
+    for (let round = 1; round <= 5; round++) {
+      const t0 = performance.now();
+      const result = await job();
+      const wallMs = performance.now() - t0;
+      const summary =
+        'expired' in result
+          ? `${result.expired} 场失效`
+          : `扫描 ${result.users} 位用户，${result.noShows} 场爽约，新增 ${result.restricted} 项限制`;
+      say(`| ${name} | ${round} | ${ms(wallMs)} | ${summary} |`);
+      runs.push({ name, round, wallMs, ...result });
+    }
+  }
+  return runs;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -530,6 +569,7 @@ async function call(session: Session, c: Call): Promise<{ status: number; text: 
 }
 
 interface Timing {
+  requests: number;
   p50: number;
   p95: number;
   p99: number;
@@ -548,6 +588,7 @@ function summarize(
   const sorted = [...times].sort((a, b) => a - b);
   const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 0;
   return {
+    requests: times.length,
     p50: at(0.5),
     p95: at(0.95),
     p99: at(0.99),
@@ -831,8 +872,9 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
         path: '/bookings/preview',
         body: { rows: [rowIn], attendees: 2 },
       });
-      const stamp = (JSON.parse(preview.text) as { rows?: { stamp: string }[] }).rows?.[0]?.stamp;
-      if (preview.status !== 200 || !stamp) continue;
+      if (preview.status !== 200) continue;
+      const row = PreviewResponse.parse(JSON.parse(preview.text)).rows[0];
+      if (row?.class !== 'auto') continue;
       plans.push({
         session,
         call: {
@@ -842,7 +884,7 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
             idempotencyKey: `capacity-${uuidv7().replace(/-/g, '')}`,
             purpose: '容量抽查',
             attendees: 2,
-            rows: [{ ...rowIn, stamp }],
+            rows: [{ ...rowIn, stamp: row.stamp }],
           },
         },
       });
@@ -853,7 +895,7 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
     row(`POST /bookings（提交 1 场，${plans.length} 次，${submitConcurrency} 并发）`, submit);
     if (submit.firstError) say(`  首个错误：${submit.firstError}`);
 
-    // A mixed load, weighted like a busy day: mostly students browsing and booking.
+    // The fixed mix includes reads and previews. Booking submissions are timed above.
     const weighted = endpoints.flatMap((e) => Array.from({ length: e.mix }, () => e));
     const mixConcurrency = CONCURRENCY * 4;
     const mixed = await load(
@@ -863,7 +905,7 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
     );
     say('');
     say(
-      `混合负载（${REQUESTS * 10} 次，${mixConcurrency} 并发，按常见比例混合以上读接口与预检）：p50 ${ms(mixed.p50)} ms，p95 ${ms(mixed.p95)} ms，p99 ${ms(mixed.p99)} ms，吞吐 ${Math.round(mixed.rps)} 次/秒，错误 ${mixed.errors}；API 进程常驻内存 ${Math.round(await rss(api.pid))} MB${API_HEAP_MB ? `（V8 堆上限 ${API_HEAP_MB} MB）` : ''}`,
+      `读取和预约预检混合负载（${REQUESTS * 10} 次，${mixConcurrency} 并发，固定权重，预约提交和全校使用统计另测）：p50 ${ms(mixed.p50)} ms，p95 ${ms(mixed.p95)} ms，p99 ${ms(mixed.p99)} ms，吞吐 ${Math.round(mixed.rps)} 次/秒，错误 ${mixed.errors}。API 进程常驻内存 ${Math.round(await rss(api.pid))} MiB${API_HEAP_MB ? `（V8 老生代上限 ${API_HEAP_MB} MiB）` : ''}。`,
     );
     if (mixed.firstError) say(`  首个错误：${mixed.firstError}`);
     results.push({ name: 'mixed', timing: mixed });
@@ -880,8 +922,9 @@ async function main(): Promise<void> {
   say(`# 容量抽查 ${new Date().toISOString()}`);
   say('');
   say(
-    `规模：${SIZE.rooms.toLocaleString('en')} 间房，${SIZE.users.toLocaleString('en')} 名用户，${SIZE.bookings.toLocaleString('en')} 场预约（过去 150 天至未来 35 天）；数据库 ${databaseName}`,
+    `造数参数为 ${SIZE.rooms.toLocaleString('en')} 间房、${SIZE.users.toLocaleString('en')} 名普通用户和最多 ${SIZE.bookings.toLocaleString('en')} 场预约（相对造数日期过去 150 天至未来 35 天）。数据库为 ${databaseName}。`,
   );
+  if (WORKER_BACKLOG) say(`本轮为过期待审和爽约扫描各准备最多 ${WORKER_BACKLOG} 场积压。`);
   if (!args.reuse) await fill(today);
 
   const env: NodeJS.ProcessEnv = {
@@ -922,9 +965,13 @@ async function main(): Promise<void> {
     const f = await fixtures(db, today);
     const plans = await probePlans(db, ctx, f);
     const endpoints = await measureEndpoints(db, env, f);
+    const jobs = await measureWorkerJobs(ctx);
     mkdirSync(OUT_DIR, { recursive: true });
     writeFileSync(new URL('report.md', OUT_DIR), `${log.join('\n')}\n`);
-    writeFileSync(new URL('plans.json', OUT_DIR), JSON.stringify({ plans, endpoints }, null, 2));
+    writeFileSync(
+      new URL('plans.json', OUT_DIR),
+      JSON.stringify({ plans, jobs, endpoints }, null, 2),
+    );
     say('');
     say(`报告：${new URL('report.md', OUT_DIR).pathname}`);
   } finally {

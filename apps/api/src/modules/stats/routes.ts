@@ -9,6 +9,7 @@ import { catalogs } from '@rooms/shared/i18n';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import type { AppContext } from '../../context.ts';
 import { sendCsv } from '../../http/csv.ts';
+import { fileDownload } from '../../http/openapi.ts';
 import { requireAuth } from '../../http/request.ts';
 import { adminBookingsForExport } from '../bookings/queries.ts';
 import { roomStats, statsCsvRows } from './service.ts';
@@ -67,7 +68,7 @@ export function statsRoutes(ctx: AppContext): FastifyPluginAsyncZod {
     );
     app.get(
       '/admin/stats.csv',
-      { schema: { querystring: StatsExportQuery } },
+      { config: fileDownload('text/csv'), schema: { querystring: StatsExportQuery } },
       async (req, reply) => {
         const rows = await statsCsvRows(ctx.db, requireAuth(req).user.id, req.query, req.locale);
         return sendCsv(reply, `room-stats-${req.query.from}-${req.query.to}.csv`, rows);
@@ -75,7 +76,7 @@ export function statsRoutes(ctx: AppContext): FastifyPluginAsyncZod {
     );
     app.get(
       '/admin/bookings.csv',
-      { schema: { querystring: AdminBookingsExportQuery } },
+      { config: fileDownload('text/csv'), schema: { querystring: AdminBookingsExportQuery } },
       async (req, reply) => {
         const m = catalogs[req.locale];
         const en = req.locale === 'en';

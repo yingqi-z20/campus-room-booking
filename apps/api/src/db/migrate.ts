@@ -28,6 +28,7 @@ export async function runMigrations(pool: pg.Pool, campusTz: string): Promise<{ 
   const client = await pool.connect();
   try {
     await client.query('select pg_advisory_lock($1)', [MIGRATION_LOCK]);
+    await assertUtf8(client);
     const before = await appliedCount(client);
     await migrate(drizzle({ client, casing: 'snake_case' }), { migrationsFolder: MIGRATIONS_DIR });
     const after = await appliedCount(client);
@@ -40,6 +41,17 @@ export async function runMigrations(pool: pg.Pool, campusTz: string): Promise<{ 
   } finally {
     await client.query('select pg_advisory_unlock($1)', [MIGRATION_LOCK]).catch(() => undefined);
     client.release();
+  }
+}
+
+async function assertUtf8(client: pg.PoolClient | pg.Pool): Promise<void> {
+  const { rows } = await client.query<{ server_encoding: string }>('show server_encoding');
+  const encoding = rows[0]?.server_encoding;
+  if (encoding !== 'UTF8') {
+    throw new SchemaError(
+      `PostgreSQL server_encoding must be UTF8 (found ${encoding}). ` +
+        'Create a new database with createdb -T template0 -E UTF8 <name>.',
+    );
   }
 }
 
@@ -66,8 +78,9 @@ async function assertInstance(client: pg.PoolClient | pg.Pool, campusTz: string)
   }
 }
 
-/** Startup check for api/worker: every migration applied and the time zone matches. */
+/** Startup checks for the database encoding, applied migrations and campus time zone. */
 export async function assertSchemaReady(pool: pg.Pool, campusTz: string): Promise<void> {
+  await assertUtf8(pool);
   const expected = journal().entries.length;
   const applied = await appliedCount(pool);
   if (applied < expected) {

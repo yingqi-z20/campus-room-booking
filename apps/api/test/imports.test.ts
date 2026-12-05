@@ -270,6 +270,45 @@ describe('importing people', () => {
 });
 
 describe('importing rooms', () => {
+  it('rejects the whole file when a room code becomes ambiguous after preview', async () => {
+    const first = await w.room({ code: 'Mix-202', name: '原房间' });
+    const other = await w.room({ code: 'Stable-202', name: '未修改' });
+    const file = csv([
+      ['code', 'name', 'building', 'department', 'capacity', 'template'],
+      ['MIX-202', '拟更新名称', codes.building, codes.department, '16', '标准作息'],
+      ['Stable-202', '另一项更新', '', '', '', ''],
+    ]);
+    const admin = await signIn(t, { adminOf: [w.catalog.departmentId] });
+    const initial = await previewOk(admin, 'rooms', file);
+    expect(initial.rows.map((r) => r.action)).toEqual(['update', 'update']);
+
+    const foreignDepartment = uuidv7();
+    await t.ctx.db.query(sql`
+      insert into departments (id, code, name) values (${foreignDepartment}, 'mix-test', '其他院系')`);
+    await w.room({ code: 'mix-202', departmentId: foreignDepartment });
+    const preview = await previewOk(admin, 'rooms', file);
+    expect(preview.token).toBeNull();
+    expect(preview.rows[0]).toEqual({
+      line: 2,
+      key: 'MIX-202',
+      action: 'error',
+      changes: [],
+      issues: [{ code: 'AMBIGUOUS_ROOM_CODE', column: 'code', value: 'MIX-202' }],
+    });
+    expect(preview.rows[1]?.action).toBe('update');
+    expect(errorCode(await upload(admin, 'rooms', 'apply', file, must(initial.token)))).toBe(
+      'IMPORT_INVALID',
+    );
+    expect(
+      await t.ctx.db.query(sql`
+        select code, name from rooms where id in (${first}, ${other}) or code = 'MIX-202'
+        order by code`),
+    ).toEqual([
+      { code: 'Mix-202', name: '原房间' },
+      { code: 'Stable-202', name: '未修改' },
+    ]);
+  });
+
   it('only checks the department of the exact room code when case variants exist', async () => {
     const other = uuidv7();
     await t.ctx.db.query(
@@ -382,6 +421,7 @@ describe('importing rooms', () => {
     });
     const audit = await t.ctx.db.query<{ action: string }>(sql`
       select action from audit_log where data->>'source' = 'import' and action like 'room.%'
+        and room_id in (${id}, ${existing})
       order by id`);
     expect(audit.map((a) => a.action)).toEqual(['room.create', 'room.update']);
 
@@ -393,6 +433,53 @@ describe('importing rooms', () => {
       updated: 0,
       unchanged: 2,
     });
+  });
+
+  it('uses the same Unicode casing for exact matches, fallback matches and duplicate rows', async () => {
+    const first = await w.room({ code: 'ÄA', name: '原房间' });
+    const second = await w.room({ code: 'äa', name: '另一个房间' });
+    const greek = await w.room({ code: 'ΟΣ', name: '第三个房间' });
+    const file = csv([
+      ['code', 'name'],
+      ['ÄA', '精确匹配'],
+      ['οσ', '唯一匹配'],
+    ]);
+    const preview = await previewOk(w.school, 'rooms', file);
+    expect(preview.rows.map((r) => r.action)).toEqual(['update', 'update']);
+    expect(await applyOk(w.school, 'rooms', file, must(preview.token))).toEqual({
+      updated: 2,
+      created: 0,
+      unchanged: 0,
+    });
+    const stored = await t.ctx.db.query<{ code: string; name: string }>(sql`
+      select code, name from rooms where id in (${first}, ${second}, ${greek})`);
+    expect(Object.fromEntries(stored.map((r) => [r.code, r.name]))).toEqual({
+      ÄA: '精确匹配',
+      äa: '另一个房间',
+      ΟΣ: '唯一匹配',
+    });
+
+    const ambiguous = await previewOk(w.school, 'rooms', csv([['code'], ['Äa']]));
+    expect(ambiguous.token).toBeNull();
+    expect(ambiguous.rows[0]?.issues).toEqual([
+      { code: 'AMBIGUOUS_ROOM_CODE', column: 'code', value: 'Äa' },
+    ]);
+    const duplicate = await previewOk(w.school, 'rooms', csv([['code'], ['ÄA'], ['äa']]));
+    expect(duplicate.token).toBeNull();
+    expect(duplicate.rows[1]?.issues).toEqual([
+      { code: 'DUPLICATE_ROW', column: 'code', value: '2' },
+    ]);
+
+    await w.room({ code: 'οσ' });
+    const sigma = await previewOk(w.school, 'rooms', csv([['code'], ['Οσ']]));
+    expect(sigma.token).toBeNull();
+    expect(sigma.rows[0]?.issues).toEqual([
+      { code: 'AMBIGUOUS_ROOM_CODE', column: 'code', value: 'Οσ' },
+    ]);
+    const sigmaRows = await previewOk(w.school, 'rooms', csv([['code'], ['ΟΣ'], ['οσ']]));
+    expect(sigmaRows.rows[1]?.issues).toEqual([
+      { code: 'DUPLICATE_ROW', column: 'code', value: '2' },
+    ]);
   });
 
   it('checks references, permissions and required values row by row', async () => {
@@ -474,8 +561,16 @@ describe('importing rooms', () => {
     );
     const users = await w.school.client.get(`${API}/admin/import/users/template.csv`);
     expect(users.body).toBe('﻿账号,姓名,邮箱,电话,院系\r\n');
-    const p = await previewOk(w.school, 'rooms', Buffer.from(rooms.rawPayload));
-    expect(p.problems.map((x) => x.code)).toEqual(['EMPTY_FILE']);
+    const form = multipart('text/csv', rooms.rawPayload, 'rooms.csv', 'spreadsheet', {
+      caption: 'Blank room template',
+    });
+    const preview = await w.school.client.post(
+      `${API}/admin/import/rooms/preview`,
+      form.payload,
+      form.headers,
+    );
+    expect(preview.statusCode, preview.body).toBe(200);
+    expect(preview.json<ImportPreview>().problems.map((x) => x.code)).toEqual(['EMPTY_FILE']);
     const deptAdmin = await signIn(t, { adminOf: [w.catalog.departmentId] });
     expect(errorCode(await deptAdmin.client.get(`${API}/admin/import/users/template.csv`))).toBe(
       'FORBIDDEN',

@@ -27,15 +27,19 @@ export function registerHealth(app: FastifyInstance, ctx: AppContext): void {
     });
   }
 
-  app.get('/metrics', quiet, async (req, reply) => {
-    const token = ctx.config.metricsToken;
-    if (!token) throw new AppError('NOT_FOUND');
-    const header = req.headers.authorization ?? '';
-    if (!header.startsWith('Bearer ') || !safeEqual(header.slice(7), token)) {
-      reply.header('www-authenticate', 'Bearer');
-      throw new AppError('UNAUTHENTICATED');
-    }
-    reply.type(ctx.metrics.registry.contentType);
-    return ctx.metrics.registry.metrics();
-  });
+  app.get(
+    '/metrics',
+    { ...quiet, schema: { security: [{ metricsToken: [] }] } },
+    async (req, reply) => {
+      const token = ctx.config.metricsToken;
+      if (!token) throw new AppError('NOT_FOUND');
+      const header = req.headers.authorization ?? '';
+      if (!header.startsWith('Bearer ') || !safeEqual(header.slice(7), token)) {
+        reply.header('www-authenticate', 'Bearer');
+        throw new AppError('UNAUTHENTICATED');
+      }
+      reply.type(ctx.metrics.registry.contentType);
+      return ctx.metrics.registry.metrics();
+    },
+  );
 }

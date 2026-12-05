@@ -19,6 +19,26 @@ describe('configuration', () => {
     });
   });
 
+  it('requires openid as a separate scope in an OIDC override', () => {
+    const scopes = 'profile openid department';
+    expect(loadConfig({ ...production, SSO_SCOPES: scopes }).auth.sso?.scopes).toBe(scopes);
+    expect(() => loadConfig({ ...production, SSO_SCOPES: 'profile openid_extra' })).toThrow(
+      /must include the openid scope[\s\S]*SSO_SCOPES/,
+    );
+  });
+
+  it('accepts an OAuth2 scope override without openid', () => {
+    const config = loadConfig({
+      ...production,
+      AUTH_SSO_MODE: 'oauth2',
+      SSO_AUTHORIZATION_ENDPOINT: 'https://idp.rooms.test/authorize',
+      SSO_TOKEN_ENDPOINT: 'https://idp.rooms.test/token',
+      SSO_USERINFO_ENDPOINT: 'https://idp.rooms.test/user',
+      SSO_SCOPES: 'read_profile',
+    });
+    expect(config.auth.sso?.scopes).toBe('read_profile');
+  });
+
   it('refuses an http identity provider in production', () => {
     expect(loadConfig(production).auth.sso).toMatchObject({ allowHttp: false });
     expect(() =>

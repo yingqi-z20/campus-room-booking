@@ -13,7 +13,7 @@ docker compose exec db psql -U rooms -d rooms     # 进数据库
 docker compose run --rm migrate node src/cli.ts --help
 ```
 
-命令行（`node src/cli.ts`）有四个命令：`migrate`（应用迁移，可重复执行）、`admin:create`（创建或重置应急管理员，见 [deploy.md](deploy.md#应急管理员)）、`seed:demo`（向空库灌入演示数据，供测试环境使用）、`worker:health`（后台进程两分钟内有心跳则退出码为 0）。配置有误时退出码是 78，命令或参数不对是 64，其他失败是 1。
+命令行（`node src/cli.ts`）有四个命令：`migrate`（应用迁移，可重复执行）、`admin:create`（创建或重置应急管理员，见 [deploy.md](deploy.md#应急管理员)）、`seed:demo`（向空库灌入演示数据，供测试环境使用）、`worker:health`（后台进程两分钟内有心跳则退出码为 0）。配置校验失败时返回 78。未指定命令或配置有效但命令未知时返回 64。执行失败返回 1，包括 `admin:create` 的用户名或密码校验失败，以及 `worker:health` 未查到近期心跳。
 
 ## 备份
 
@@ -76,13 +76,18 @@ docker compose exec -T db psql -U rooms -d postgres -c \
 
 ### 正式恢复
 
-把选定的快照复制到日常轮转目录之外，再把当前数据备份到另一目录。即使目标是日常保留的最旧快照，新的备份也不会把它挤出。下面的例子在恢复时要求所有人重新登录。将日期换为实际快照名，在部署目录执行：
+恢复脚本以 `template0` 为模板，用相同的编码和排序规则创建演练库和正式库。两者均使用 UTF-8，优先沿用现有 UTF-8 业务库的区域设置，其次沿用 UTF-8 模板库的设置。两者都不满足时使用兼容 UTF-8 的 `C` 区域。从其他数据库编码迁移时，先在独立库恢复并核对中文名称、房间编号和表行数。[数据库编码要求](config.md#数据库)
+
+正式恢复会用快照替换当前的全部预约数据和房间照片。先确认目标快照的时间和可接受的数据丢失范围，选好与快照兼容的镜像和 `.env`。可使用备份时的镜像，也可使用支持从该数据库版本就地升级的镜像。由 `rooms:2026.12.04-6` 及更早版本建立的旧迁移链需要对应的兼容镜像。[迁移兼容说明](../CHANGELOG.md#升级前必读)
+
+先在入口安排维护，只让值班人员访问，直至验收完成。把目标快照复制到日常轮转目录之外，再将当前数据备份到独立目录。下面的例子要求所有人重新登录。将日期换为实际快照名，记下输出的恢复目录，供中断后重试或找回操作前的数据。
 
 ```bash
 (
   set -e
   snapshot=backups/YYYYMMDD-HHMMSS
   recovery_dir=$(mktemp -d ./recovery-XXXXXXXX)
+  printf '本次恢复目录 %s\n' "$recovery_dir"
   cp -R "$snapshot" "$recovery_dir/target"
   ./backup.sh "$recovery_dir/before"
   ./restore.sh --invalidate-sessions "$recovery_dir/target"
@@ -91,15 +96,40 @@ docker compose exec -T db psql -U rooms -d postgres -c \
 
 正式入口自带上述临时库核验。请为临时库预留一份数据库的磁盘空间，并在整个恢复期间保留同一份备份文件。输入 `restore` 后开始临时库还原。缺图、行数不符或临时库还原失败都会在停服前退出。核验通过并删除临时库后，脚本才停止 `api` 和 `worker`，再次还原到业务数据库，核对行数并替换上传的照片。自动化调用可加 `--yes` 跳过输入确认，仍会执行核验。
 
-站点从停服开始进入维护。指定 `--invalidate-sessions` 时，脚本在重新启动应用前清空会话和待完成的登录请求（`sessions`、`auth_requests`）。随后 `docker compose up -d` 会应用缺少的迁移。检查 `docker compose ps -a`，确认迁移成功、api 和 worker 健康，并通过入口核对登录、预约和房间照片，再结束维护。
+指定 `--invalidate-sessions` 时，脚本会在启动前清空会话和待完成的登录请求（`sessions`、`auth_requests`），随后通过 `docker compose up -d` 启动迁移、api 和 worker。
 
-恢复后，`docker compose up -d` 会用所选镜像在数据库上应用迁移。可选备份当时的镜像，也可选支持从该数据库版本就地升级的更新镜像。用合并前的迁移链建库的备份（`rooms:2026.12.04-6` 及更早）需要使用兼容这条旧迁移链的镜像。[迁移兼容说明](../CHANGELOG.md#升级前必读)
+**停服后恢复中断。** 业务库会被删除并重建，照片目录会先清空再解包。若这些步骤中途失败，或启动时迁移失败，请保持入口维护，等本次脚本退出后执行 `docker compose stop api worker`，保留数据库容器、原快照和脚本报错。排除报错原因（例如磁盘空间、照片卷权限、镜像与迁移链的兼容性），再用记录目录中的 `target` 重跑 `./restore.sh --invalidate-sessions 路径/target`。如决定退回操作前的数据，选用当时的镜像和配置，把参数换成该目录下 `before/` 内的实际时间目录。每次重试都从所选快照重新核验并完整还原。
+
+**验收。** 检查 `docker compose ps -a`，确认 `migrate` 以 0 退出、api 和 worker 健康，且“运行状态”里的心跳已更新至本次启动后。通过入口验证 `/readyz`、登录、快照中已知的一条预约及一张房间照片，再开放站点。入口挂在子路径时用相应的 `/rooms/readyz`。[上线检查](deploy.md#上线检查)
 
 恢复使预约和会话回到数据库快照时点。快照后创建的会话会消失。省略 `--invalidate-sessions` 时，原域名下仍持有匹配 Cookie、账号启用且未超过闲置或绝对期限的用户可以继续使用原会话，快照后才撤销的会话也可能恢复有效。快照中尚待投递、实际上随后已发送的邮件也可能再次投递。
 
 ### 恢复到另一台机器
 
-按 [deploy.md](deploy.md) 在新机器上准备镜像、部署目录和配置，先用 `docker compose up -d --wait db` 启动数据库。把选定的备份目录复制过去，用 `./restore.sh --invalidate-sessions backups/YYYYMMDD-HHMMSS` 核验并正式恢复（替换为实际备份目录名）。`CAMPUS_TZ` 要和原来一致，`POSTGRES_PASSWORD` 可以是新的。若地址变更，更新 `APP_BASE_URL` 和身份源登记的回调地址。先通过新入口完成上述核对，再把流量切过去。
+**准备新机。** 在新机上准备兼容镜像、部署目录、脚本和配置，保持 `CAMPUS_TZ` 与旧机一致。新数据库可以使用新的 `POSTGRES_PASSWORD`。若公开地址改变，更新 `APP_BASE_URL`、代理配置和身份源登记的回调地址。使用内置 Caddy 时在新机 `.env` 中设 `COMPOSE_PROFILES=edge`，这样恢复脚本最后执行 `docker compose up -d` 时也会启动入口。安排好正式域名的证书和验收访问方式，再执行 `docker compose up -d --wait db` 只启动新机数据库。[部署步骤](deploy.md)
+
+**旧机故障。** 确认旧机已停止处理请求和后台任务，并保持隔离，避免它恢复后再次对外服务。选取最近一份可用的异机备份，记录快照时间。从该时刻到故障之间的写入无法从这份备份中找回。将完整时间目录复制到新机的 `backups/`，然后执行下方的新机恢复步骤。
+
+**计划迁机。** 先在旧站入口进入维护，停止所有连接旧库的 api 和 worker 实例，待已有请求和后台任务收尾。旧机保留运行中的数据库。在旧机部署目录执行下列命令并记下输出的目录，仅在备份成功后复制其中唯一的时间目录（含校验和）到新机的 `backups/`。
+
+```bash
+(
+  set -e
+  docker compose stop api worker
+  final_dir=$(mktemp -d ./cutover-XXXXXXXX)
+  ./backup.sh "$final_dir"
+  printf '迁机快照 %s\n' "$final_dir"/[0-9]*-[0-9]*
+)
+```
+
+**在新机恢复和切流。** 将下面的目录名换成刚复制的快照，在新机部署目录执行。脚本通过临时库核验后还原业务库和照片，并启动新机的 worker。从此时起新机可以处理到期预约和投递邮件，旧机的 api 和 worker 应保持停止。
+
+```bash
+./restore.sh --invalidate-sessions backups/YYYYMMDD-HHMMSS
+docker compose ps -a
+```
+
+按上面的[正式恢复](#正式恢复)验收。沿用正式域名时，可让验收终端临时将该域名解析到新入口，以实际 HTTPS 地址测试登录回调和照片。验收通过后，将正式流量切到新机并解除维护，旧机继续隔离。新机一旦接受了业务写入，回切前需先处理这段新增数据。
 
 ## 日志
 

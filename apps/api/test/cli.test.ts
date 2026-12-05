@@ -52,25 +52,25 @@ describe('local administrators', () => {
     const { created, userId } = await createLocalAdmin(t.ctx.db, {
       username: 'rescue',
       name: '应急管理员',
-      password: 'rescue password 2026',
+      password: 'campus duty shift 2026',
     });
     expect(created).toBe(true);
-    const session = await t.client().login('rescue', 'rescue password 2026');
+    const session = await t.client().login('rescue', 'campus duty shift 2026');
     expect(session.user).toMatchObject({ id: userId, roles: { schoolAdmin: true } });
   });
 
   it('resets the password and signs the account out everywhere', async () => {
     const c = t.client();
-    await c.login('rescue', 'rescue password 2026');
+    await c.login('rescue', 'campus duty shift 2026');
     const { created } = await createLocalAdmin(t.ctx.db, {
       username: 'rescue',
       name: '应急管理员',
-      password: 'another rescue phrase',
+      password: 'another campus duty shift',
     });
     expect(created).toBe(false);
     const res = await c.get(`${API}/auth/session`);
     expect(res.json<{ user: unknown }>().user).toBeNull();
-    await t.client().login('rescue', 'another rescue phrase');
+    await t.client().login('rescue', 'another campus duty shift');
   });
 
   it('never takes over an account that signs in through SSO', async () => {
@@ -116,10 +116,26 @@ describe('command line', () => {
     await t.client().login('generated.admin', password);
   });
 
+  it.each([
+    ['bmp', '界'],
+    ['astral', '🌿'],
+  ])('applies the sign-in length limit to %s passwords', async (name, character) => {
+    const username = `boundary.${name}`;
+    const args = ['admin:create', username, '--password-stdin'];
+    const password = character.repeat(252) + 'aB3!';
+    const created = await runCli(args, password);
+    expect(created.code, created.err).toBe(0);
+
+    const reset = await runCli(args, password + character);
+    expect(reset.code).toBe(1);
+    expect(reset.err).toContain('256 Unicode code points');
+    await t.client().login(username, password);
+  });
+
   it('rejects weak passwords and unknown commands', async () => {
     const weak = await runCli(['admin:create', 'weak.admin', '--password-stdin'], 'short\n');
     expect(weak.code).toBe(1);
-    expect(weak.err).toContain('at least 12 characters');
+    expect(weak.err).toContain('12 to 256 Unicode code points');
     const unknown = await runCli(['frobnicate']);
     expect(unknown.code).toBe(64);
   });

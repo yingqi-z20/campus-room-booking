@@ -115,7 +115,9 @@ async function prepareDatabase(stack: StackName, env: NodeJS.ProcessEnv): Promis
   await admin.connect();
   try {
     await admin.query(`drop database if exists "${name}" with (force)`);
-    await admin.query(`create database "${name}"`);
+    await admin.query(
+      `create database "${name}" template template0 encoding 'UTF8' locale_provider libc locale 'C'`,
+    );
   } finally {
     await admin.end();
   }

@@ -433,6 +433,7 @@ describe('picking by the room descriptions', () => {
     expect(tag.statusCode, tag.body).toBe(200);
     const tagIds = [tag.json<{ id: string }>().id];
     quiet = await w.room({
+      code: 'ÄA',
       name: '琴房甲',
       capacity: 10,
       tagIds,
@@ -440,12 +441,14 @@ describe('picking by the room descriptions', () => {
       descriptionEn: 'A quiet practice room with an upright piano.',
     });
     road = await w.room({
+      code: 'Road-B',
       name: '琴房乙',
       capacity: 6,
       tagIds,
       description: '靠近马路，白天较吵。',
     });
     hall = await w.room({
+      code: 'road-b',
       name: '排练厅',
       capacity: 40,
       tagIds,
@@ -585,6 +588,8 @@ describe('picking by the room descriptions', () => {
             { room: q.toLowerCase(), start: 480, end: 570 },
             { room: q, start: 570, end: 660 },
             { room: 'GONE-1', start: 480, end: 570 },
+            { room: 'Road-B', start: 480, end: 570 },
+            { room: 'ROAD-B', start: 570, end: 660 },
           ],
           note: '琴房甲的简介写着安静。',
         },
@@ -605,7 +610,8 @@ describe('picking by the room descriptions', () => {
     });
     expect(messages[3]?.content).toBe(
       `Options shown to the person: ${q.toLowerCase()} 08:00-09:30 (琴房甲, 10 seats: 安静的琴房，有一台立式钢琴。); ` +
-        `${q} 09:30-11:00; GONE-1 08:00-09:30.`,
+        `${q} 09:30-11:00; GONE-1 08:00-09:30; ` +
+        'Road-B 08:00-09:30 (琴房乙, 6 seats: 靠近马路，白天较吵。); ROAD-B 09:30-11:00.',
     );
     expect(messages[4]).toEqual({ role: 'assistant', content: '琴房甲的简介写着安静。' });
   });

@@ -112,6 +112,13 @@ const EnvSchema = z
     if (env.AUTH_SSO_MODE === 'oidc') {
       need('SSO_ISSUER_URL', 'required when AUTH_SSO_MODE=oidc');
       need('SSO_CLIENT_ID', 'required when AUTH_SSO_MODE=oidc');
+      if (env.SSO_SCOPES && !env.SSO_SCOPES.split(' ').includes('openid')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['SSO_SCOPES'],
+          message: 'must include the openid scope when AUTH_SSO_MODE=oidc',
+        });
+      }
     }
     if (env.AUTH_SSO_MODE === 'oauth2') {
       need('SSO_CLIENT_ID', 'required when AUTH_SSO_MODE=oauth2');

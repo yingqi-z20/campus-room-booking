@@ -12,7 +12,7 @@ export const imports = defineMessages(
     usersHint:
       '每行一个用户，按账号匹配：已有的用户会被更新，其余新建。空白单元格保留原值。新用户第一次通过统一身份认证登录时与账号关联。',
     roomsHint:
-      '每行一个房间，按房间编号匹配：已有的房间会被更新，其余新建。空白单元格保留原值。院系、校区、楼宇、标签和开放时段模板须已在系统中，可填名称或编号。',
+      '每行一个房间，按编号匹配。空白单元格保留原值。院系、校区、楼宇、标签可填已有名称或编号，开放时段模板填已有模板的名称。',
     roomsScope: '你只能导入自己管理的院系的房间。',
     limits: '第一行为列名，中英文列名均可；文件保存为 UTF-8 或 GBK 编码的 CSV，一次最多 {max} 行。',
     template: '下载模板',
@@ -20,6 +20,7 @@ export const imports = defineMessages(
     headers: '可用的列名',
     rule: '填写要求',
     always: '必填，用于匹配',
+    ruleRoomCode: '必填。更新时请沿用原编号的大小写，避免匹配到多间房。',
     onCreate: '新建时必填',
     optional: '可选',
     personName: '姓名',
@@ -78,7 +79,7 @@ export const imports = defineMessages(
     usersHint:
       'One user per row, matched by username: existing users are updated, the others created. Empty cells keep the current value. New users are linked to their account when they first sign in with the university sign-in.',
     roomsHint:
-      'One room per row, matched by room code: existing rooms are updated, the others created. Empty cells keep the current value. Departments, campuses, buildings, tags and opening templates must already exist; use their names or codes.',
+      'Enter one room per row, matched by code. Empty cells keep existing values. Use existing names or codes for departments, campuses, buildings and tags. Use the name for an opening template.',
     roomsScope: 'You can only import rooms of the departments you administer.',
     limits:
       'The first row holds the column names, in Chinese or English. Save the file as CSV in UTF-8 or GBK, with at most {max} rows.',
@@ -87,6 +88,8 @@ export const imports = defineMessages(
     headers: 'Accepted names',
     rule: 'Requirement',
     always: 'Required, used for matching',
+    ruleRoomCode:
+      'Required. Use the original capitalization when updating a room to avoid ambiguous matches.',
     onCreate: 'Required for new ones',
     optional: 'Optional',
     personName: 'Name',

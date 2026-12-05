@@ -162,6 +162,8 @@ export const en: Messages = {
     DUPLICATE_ROW: 'Duplicates line {value}.',
     UNKNOWN: 'No {column} “{value}” was found.',
     AMBIGUOUS: '{column} “{value}” matches several entries; use the code instead.',
+    AMBIGUOUS_ROOM_CODE:
+      'Room code “{value}” matches multiple rooms when case is ignored. Enter the target room’s code with its original capitalization.',
     MISMATCH: 'The building is not on the given campus.',
     NOT_APPLICABLE: 'The opening template does not apply to this department.',
     FORBIDDEN: 'You may not manage rooms of this department.',

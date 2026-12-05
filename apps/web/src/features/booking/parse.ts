@@ -88,7 +88,7 @@ export type CsvProblem =
   | { line: number; kind: 'columns' }
   | { line: number; kind: 'day' | 'time'; value: string }
   | { line: number; kind: 'span' }
-  | { line: number; kind: 'room'; value: string };
+  | { line: number; kind: 'room' | 'ambiguous'; value: string };
 
 /**
  * Booking rows from CSV text: room code, day, start, end. A first line that is not a row

@@ -115,7 +115,9 @@ openssl rand -hex 24
 | `DATABASE_POOL_MAX`                              | api 的数据库连接上限，默认 10。worker 的连接池取这一项和 5 之中较小的值，另有 1 个等邮件通知的监听连接                                                                                                                        |
 | `DEFAULT_LOCALE`、`LOG_LEVEL`                    | 默认语言（`zh-CN` 或 `en`）、日志级别（默认 `info`）                                                                                                                                                                          |
 
-配置有误时，最先启动的 `migrate` 以退出码 78 退出，`api` 和 `worker` 不会启动，`up` 报 `service "migrate" didn't complete successfully`。`docker compose logs migrate` 的第一行是 `Invalid configuration:`，下面列出是哪一项、为什么。改完 `.env` 后执行 `docker compose up -d`，配置有变化的容器会重建。
+启动前在部署目录运行 `docker compose config --quiet`。这会检查 Compose 文件、变量插值和必填的数据库口令。若 `POSTGRES_PASSWORD` 留空，Compose 会在创建容器前报错，可按终端提示修改 `.env`。
+
+Compose 检查通过后，`docker compose up -d` 启动迁移。若应用配置校验失败（如启用了邮件却漏填 `SMTP_FROM`），`migrate` 以退出码 78 退出，`api` 和 `worker` 等待迁移成功。运行 `docker compose logs migrate`，查看 `Invalid configuration:` 后列出的变量和原因。改好后用相同的 profile 再执行 `up -d`。
 
 ## 登记统一身份认证
 
@@ -132,7 +134,14 @@ openssl rand -hex 24
 
 ### Caddy
 
-适合这台服务器直接对外的情况。`.env` 里设 `SITE_ADDRESS` 为域名，域名先解析到这台机器，80 和 443 能从外网访问，Caddy 会自动申请和续期证书：
+适合这台服务器直接对外的情况。在 `.env` 里把 `SITE_ADDRESS` 设为站点域名，将域名解析到这台机器，并从外网开放 80 和 443。先在部署目录用生产镜像校验实际挂载的 `Caddyfile`。
+
+```bash
+docker compose --profile edge run --rm --no-deps --entrypoint caddy caddy \
+  validate --config /etc/caddy/Caddyfile --adapter caddyfile
+```
+
+校验成功后启动入口，由 Caddy 自动申请和续期证书。
 
 ```bash
 docker compose --profile edge up -d
@@ -181,7 +190,7 @@ docker compose logs migrate
 docker compose run --rm migrate node src/cli.ts admin:create ops-admin
 ```
 
-命令创建校级管理员，并打印一个随机密码，只显示这一次。要自己指定密码时，从标准输入传入（至少 12 位，不含用户名，不能过于简单）：
+命令创建校级管理员，并打印一个随机密码，只显示一次。也可从标准输入传入自选密码。密码长度为 12–256 个 Unicode 码点，例如 `A`、`中`、`😀` 各算一个码点。忽略大小写后至少有 5 种不同字符。自选密码时请避开用户名及其大小写变体。
 
 ```bash
 docker compose run --rm -T migrate node src/cli.ts admin:create ops-admin --password-stdin < 密码文件
@@ -210,7 +219,7 @@ docker compose run --rm -T migrate node src/cli.ts admin:create ops-admin --pass
 后台"目录与学期"里先建校区、楼宇、院系、设施标签和学期，"开放时段模板"里建好模板，再在"批量导入"里导入用户和房间：
 
 - 先下载模板文件，填好后上传，系统逐行检查并预览：新增、更新、不变各多少，哪一行哪一列有错。全部无误才能导入；导入作为一个整体完成，要么全部写入，要么都不写入；
-- 用户按账号、房间按编号匹配：已有的更新，其余新建；空白单元格保留原值；一个文件最多 5000 行；
+- 用户按账号匹配，房间按编号匹配。更新已有房间请沿用原编号的大小写，避免与其他房间混淆。没有匹配项时新建，空白单元格保留已有记录的原值。每个文件最多 5000 行。[批量导入说明](admin.md#批量导入)
 - 只有校级管理员能导入用户。新建时必填账号和姓名，可选邮箱、电话和院系。账号要与身份源给的用户名一致，首次统一身份认证登录时据此匹配。
 - 新建房间必填**房间编号、名称、楼宇、院系、容量、开放时段模板**。可选英文名称、校区、楼层、简介和标签。规则和签到设置采用“系统设置”里的新房间默认值。院系管理员可导入自己管理的院系的房间。
 - 校区、楼宇、院系和标签可填目录里已有的编号、中文名或英文名。楼宇重名时用校区区分。多个标签用 `|`、分号、顿号或中文逗号分隔；用英文逗号分隔时，整个单元格要加双引号（如 `"投影,白板"`），否则会被当成两列。模板填写最新未归档版本的中文名或英文名，选择全校模板或房间所属院系的模板，名称须能唯一匹配。模板列只在新建房间时使用：已有房间这一列填了也不生效，预览里不会提示，更换模板须去“排期调整”。
@@ -250,13 +259,14 @@ site_origin=$(docker compose exec -T api node -p 'new URL(process.env.APP_BASE_U
 ```
 
 - [ ] `curl -fsS "$site_base/readyz"` 返回 `{"ok":true}`。
-- [ ] 浏览器打开 `$site_base/` 能看到预约系统首页。生产环境下，`curl -fsSI "$site_base/"` 返回 200 且响应头里没有 `x-robots-tag`。
-- [ ] 用统一身份认证登录，"个人设置"里的姓名、邮箱、所属院系正确；
-- [ ] 应急管理员能登录；
-- [ ] "运行状态"里后台进程"正常运行"，测试邮件能收到；
-- [ ] 用开启审批结果邮件且邮箱在允许域内的账号提交一场需审批的预约。管理员批准后，申请人能看到这场预约的“已批准”状态和对应站内通知。邮件汇总窗口约 1 分钟，检查实际收件箱里批准明细的房间、日期与起止时间。
+- [ ] 浏览器打开 `$site_base/` 能看到预约系统首页。`curl -fsSI "$site_base/"` 返回 200。`SITE_NOINDEX=true` 时，响应含 `x-robots-tag: noindex, nofollow`。设为 `false` 时，应用不添加此响应头。
+- [ ] 启用统一身份认证时，用学校账号登录，核对“个人设置”里的姓名、邮箱和所属院系是否与本站映射一致。
+- [ ] 启用本地密码登录时，用已创建的应急管理员账号登录。
+- [ ] “运行状态”显示后台进程“正常运行”。
+- [ ] 用申请人账号提交一场需审批的预约。管理员批准后，申请人能看到该场的“已批准”状态和对应站内通知。
+- [ ] 启用邮件时，确认能收到测试邮件，并用开启审批结果邮件、邮箱在允许域内的账号验证上一步。邮件汇总窗口约 1 分钟，到实际收件箱核对批准明细的房间、日期与起止时间。
 - [ ] 使用本项目 Caddy 或整站转发的 nginx 时，`curl -sS -o /dev/null -w '%{http_code}\n' "$site_origin/metrics"` 返回 404。共用域名、nginx 只转发子路径时，查看 `sudo nginx -T` 的生效配置，确认只有约定的子路径转到预约 api，根路径 `/metrics` 没有转到它。根路径可属于同域的其他应用。`$site_base/metrics` 在子路径部署下可能返回预约系统的网页。内部采集器应直连 api 端口的 `/metrics`（见[监控](operations.md#监控)）。
-- [ ] `./backup.sh` 成功，`./restore.sh --drill backups/<刚生成的目录>` 行数一致；定时备份已配置（[operations.md](operations.md#备份)）；
+- [ ] 执行 `./backup.sh`，用 `./restore.sh --drill` 加上输出的快照目录，确认“行数一致”“照片引用核对通过”和“演练完成”。确认已配置定时备份。[运维手册](operations.md#备份)
 - [ ] `BOOTSTRAP_ADMIN_USERNAMES` 已清空；`.env` 的权限是 600。
 
 ## 资源调整
@@ -308,19 +318,31 @@ docker compose run --rm migrate node src/cli.ts seed:demo
 
 ## 本机演练
 
-`deploy/smoke/run.sh` 在本机按部署方式起一整套服务：Caddy（本地 CA 签发的证书，站点在 `/rooms`）、模拟身份源、一个假邮件服务器，灌入演示数据，跑冒烟测试，再报告各容器的内存。改了 `compose.yaml`、`Caddyfile`、备份脚本或镜像后，先在本机跑一遍。
+`deploy/smoke/run.sh` 在本机启动 Caddy、模拟身份源和假邮件服务器，灌入演示数据，跑预约流程并报告各容器的内存。站点挂在 `/rooms`，证书由本地 CA 签发。演练加载专用的 `deploy/smoke/Caddyfile`。变更生产入口后，在部署目录单独执行 [Caddy 配置校验](#caddy)。
 
 ```bash
 docker build -t rooms:local .
 deploy/smoke/run.sh            # 相当于 up、test、stats
-deploy/smoke/run.sh down       # 停止并删除容器和数据卷
 ```
 
 分步执行：`up`（生成 `deploy/out/smoke/.env`，启动并等待就绪，空库时灌入演示数据）、`test`（跑 `deploy/smoke/smoke.mjs`，其余参数原样传给它，如 `--checkin-wait 20`）、`stats`（各容器的当前内存、峰值和是否因内存不足被杀）。
 
 - 站点是 `https://localhost:18443/rooms`，自签根证书在 `deploy/out/smoke/caddy-root.crt`；还会占用本机端口 18300（api）、18301（模拟身份源）、18325（假邮件服务器的查询接口）和 18380；
-- 环境变量：`ROOMS_IMAGE`（默认 `rooms:local`）、`POSTGRES_IMAGE` 和 `CADDY_IMAGE`（默认取 `public.ecr.aws` 的镜像站）、`SMOKE_LIMITS`（默认 `test`，用脚本内置的小内存配置；`default` 用 `compose.yaml` 的默认值）、`DOCKER_CONTEXT`（如 `colima`）；
-- `deploy/out/smoke` 里也有 `backup.sh` 和 `restore.sh`，可以在那里演练备份和恢复。
+- 环境变量包括 `ROOMS_IMAGE`（默认 `rooms:local`）、`POSTGRES_IMAGE` 和 `CADDY_IMAGE`（默认取 `public.ecr.aws` 的镜像站）、`DOCKER_CONTEXT`（如 `colima`）。首次生成演练目录的 `.env` 时，`SMOKE_LIMITS=test`（默认）写入小内存配置，`default` 采用 `compose.yaml` 默认值。该文件已存在时，调整其中的资源变量后再执行 `up`。
+
+验证备份或恢复脚本时，待演练服务就绪，从仓库根目录执行下面的命令。它在新的宿主机目录备份演示数据，并将本次唯一的快照还原到临时数据库。成功输出应包含“行数一致”“照片引用核对通过”和“演练完成”。若要覆盖照片检查，在此次备份前先给演示房间上传封面和附图。
+
+```bash
+(
+  set -e
+  cd deploy/out/smoke
+  snapshot_dir=$(mktemp -d "$PWD/backup-test-XXXXXXXX")
+  ./backup.sh "$snapshot_dir"
+  ./restore.sh --drill "$snapshot_dir"/[0-9]*-[0-9]*
+)
+```
+
+全部演练完成后，在仓库根目录执行 `deploy/smoke/run.sh down`，停止演练容器并删除演练数据卷。
 
 用项目支持的 Node.js 版本运行 `smoke.mjs`。本机邮件核验会读取仓库共享的中英文邮件文案和时段格式。脚本依次执行以下检查。
 
@@ -357,13 +379,18 @@ save_migrations() {
 save_migrations "$record_dir/migrations-before"
 ```
 
-确认旧镜像标签与 ID 已记录、`migrations-before` 有内容，再取升级前备份。如需缩短可能丢失写入的时间段，可在入口开启维护页，执行 `docker compose stop api worker` 后再备份，验收完成再开放站点。每次升级使用新目录，重试同一次升级应保留首次切换前的记录和备份。
+确认旧镜像标签与 ID 已记录、`migrations-before` 有内容。将新版本源码中的 `backup.sh` 和 `restore.sh` 同步到部署目录并保留执行权限，继续使用旧镜像和旧配置。宿主机上的这两个脚本需要单独更新，本版恢复脚本能核对照片文件并支持 `--invalidate-sessions`。[正式恢复](operations.md#正式恢复)
+
+在首次切换前生成备份并演练。若需要让快照包含停机前的全部写入，可先在入口开启维护页，停止 `api` 和 `worker` 再备份，保留 `db` 供核验使用。每次备份写入新目录，演练通过后才把对应快照的路径记入升级记录。
 
 ```bash
-./backup.sh "$record_dir/backups"
+snapshot_dir=$(mktemp -d "$record_dir/backup-XXXXXXXX") &&
+  ./backup.sh "$snapshot_dir" &&
+  ./restore.sh --drill "$snapshot_dir"/[0-9]*-[0-9]* &&
+  printf '%s\n' "$snapshot_dir"/[0-9]*-[0-9]* > "$record_dir/verified-snapshot"
 ```
 
-备份成功后，从新版本源码同步部署目录中的 `backup.sh` 和 `restore.sh`，保持可执行权限。这两个脚本在宿主机运行，升级镜像不会更新它们。新脚本支持照片核验和 `--invalidate-sessions`，见[正式恢复](operations.md#正式恢复)。若新版本更新了 Compose 或入口配置，先把现用文件留存到本次记录目录，再合并本站的配置。保留部署使用的 `.env`。
+确认本次演练输出“行数一致”“照片引用核对通过”和“演练完成”，再用 `cat "$record_dir/verified-snapshot"` 核对快照路径。任何一步失败都先暂停升级，修正问题并重新备份、演练。保留首次切换前已核验的快照及升级记录。若新版本更新了 Compose 或入口配置，先把现用文件留存到本次记录目录，再合并本站的配置。保留部署使用的 `.env`。
 
 **切换并验收。** 把 `.env` 中的 `ROOMS_IMAGE` 改为新标签，执行以下命令。若正式部署借助 `--profile` 启动可选服务，应以相同 profile 执行 `up`，或在 `.env` 中固定 `COMPOSE_PROFILES`。
 
@@ -393,7 +420,7 @@ fi
 ```
 
 - 输出“迁移记录相同”，且已确认旧版本兼容当前数据和配置时，将 `ROOMS_IMAGE` 改回记录的旧标签。用 `docker image inspect --format '{{.Id}}' 旧镜像标签` 核对镜像 ID 与记录一致，执行 `docker compose up -d` 并重复上述验收。
-- 有差异、任一次取证失败，或无法确认数据兼容性时，按原版本配置和镜像标签，从本次升级前的备份恢复。先确认 `"$record_dir/backups"` 内唯一的时间目录，再执行 `./restore.sh "$record_dir"/backups/[0-9]*-[0-9]*`。输入确认后，脚本在临时库核对行数和照片，核验通过才停服务、替换数据库和上传的照片。**从备份快照到恢复前的所有新写入都会丢失**。临时库的磁盘要求、会话处理和验收见[运维手册](operations.md#正式恢复)。
+- 有差异、任一次取证失败，或无法确认数据兼容性时，先恢复旧版本配置和镜像标签。用 `cat "$record_dir/verified-snapshot"` 核对首次切换前已通过演练的快照路径，再执行 `snapshot=$(cat "$record_dir/verified-snapshot") && ./restore.sh "$snapshot"`。输入确认后，脚本在临时库核对行数和照片，核验通过才停服务、替换数据库和照片。恢复时若要使全部用户重新登录，可加 `--invalidate-sessions`。**从备份快照到恢复前的所有新写入都会丢失**。临时库的磁盘要求、会话处理和验收见[运维手册](operations.md#正式恢复)。
 
 日志中的“数据库已是最新”仅表示本次调用新增零个迁移。迁移成功后再次运行也会得到同样的结果。旧镜像只检查数据库是否缺少它需要的迁移，数据库超前时仍可能启动。
 

@@ -118,14 +118,14 @@ export async function expectNoOverflow(page: Page): Promise<void> {
 }
 
 /**
- * Keeps a full-page screenshot of the moment under e2e/.screenshots/<project>/. Transitions are
- * finished first: a slot clicked just before would otherwise show halfway between two colours.
+ * Saves the full page by default, or the current viewport for a fixed dialog. Transitions
+ * finish first so a freshly selected slot doesn't appear halfway between two colours.
  */
-export async function snap(page: Page, name: string): Promise<void> {
+export async function snap(page: Page, name: string, { fullPage = true } = {}): Promise<void> {
   const project = test.info().project.name;
   await page.screenshot({
     path: `e2e/.screenshots/${project}/${name}.png`,
-    fullPage: true,
+    fullPage,
     animations: 'disabled',
   });
 }

@@ -9,6 +9,11 @@ export const IMPORT_KINDS = ['users', 'rooms'] as const;
 export const ImportKind = z.enum(IMPORT_KINDS);
 export type ImportKind = z.infer<typeof ImportKind>;
 
+export const CSV_UPLOAD_FIELD = 'file';
+export const CsvUploadBody = z
+  .object({ [CSV_UPLOAD_FIELD]: z.file().describe('CSV import file') })
+  .catchall(z.string());
+
 export const MAX_IMPORT_ROWS = 5000;
 
 export const USER_IMPORT_COLUMNS = ['username', 'name', 'email', 'phone', 'department'] as const;
@@ -71,6 +76,7 @@ export const IMPORT_ISSUES = [
   'DUPLICATE_ROW',
   'UNKNOWN',
   'AMBIGUOUS',
+  'AMBIGUOUS_ROOM_CODE',
   'MISMATCH',
   'NOT_APPLICABLE',
   'FORBIDDEN',

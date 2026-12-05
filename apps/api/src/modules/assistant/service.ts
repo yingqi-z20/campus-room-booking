@@ -15,6 +15,7 @@ import { AppError } from '../../lib/errors.ts';
 import { rateCount, rateHit } from '../auth/rate-limit.ts';
 import { loadEvalContext } from '../bookings/context.ts';
 import { evaluateRows } from '../bookings/evaluate.ts';
+import { keyedRoomCodes, roomCodeKey } from '../rooms/codes.ts';
 import { hasAllTags } from '../rooms/queries.ts';
 import { loadScheduleBook } from '../schedule/book.ts';
 import { chatWithTools, TIMEOUT_MS, type ChatMessage, type ToolSpec } from './llm.ts';
@@ -423,23 +424,17 @@ interface RoomNote {
 }
 
 /** Name, seats and description of rooms shown earlier, so follow-up questions can use them. */
-async function shownRooms(q: Queryable, history: readonly Turn[]): Promise<Map<string, string>> {
-  const codes = [
-    ...new Set(
-      history.flatMap((t) => (t.role === 'search' ? t.shown.map((o) => o.room.toLowerCase()) : [])),
-    ),
-  ];
+async function shownRooms(q: Queryable, history: readonly Turn[]): Promise<Map<string, RoomNote>> {
+  const codes = history.flatMap((t) => (t.role === 'search' ? t.shown.map((o) => o.room) : []));
   if (codes.length === 0) return new Map();
-  const rows = await q.query<RoomNote>(sql`
-    select code, name, name_en, capacity, description, description_en from rooms
-    where lower(code) = any(${sql.param(codes)}::text[])`);
-  return new Map(
-    rows.map((r) => {
-      const about = cut(r.description || r.description_en, HISTORY_DESCRIPTION_CHARS);
-      const line = `${bilingual(r.name, r.name_en)}, ${r.capacity} seats${about ? `: ${about}` : ''}`;
-      return [r.code.toLowerCase(), line];
-    }),
-  );
+  const rows = await q.query<RoomNote & { requested: string }>(sql`
+    select requested, code, name, name_en, capacity, description, description_en from (
+      select input.code as requested, r.code, r.name, r.name_en, r.capacity,
+             r.description, r.description_en, count(*) over (partition by input.code) as matches
+      from (${keyedRoomCodes(codes)}) as input
+      join rooms r on ${roomCodeKey(sql`r.code`)} = input.code_key
+    ) candidates where requested = code or matches = 1`);
+  return new Map(rows.map((r) => [r.requested, r]));
 }
 
 /**
@@ -449,7 +444,7 @@ async function shownRooms(q: Queryable, history: readonly Turn[]): Promise<Map<s
  */
 function historyMessages(
   history: readonly Turn[],
-  rooms: ReadonlyMap<string, string>,
+  rooms: ReadonlyMap<string, RoomNote>,
 ): ChatMessage[] {
   return history.flatMap((turn, i): ChatMessage[] => {
     if (turn.role !== 'search') return [{ role: turn.role, content: turn.content }];
@@ -467,10 +462,12 @@ function historyMessages(
     const id = `call_${i + 1}`;
     const described = new Set<string>();
     const shown = turn.shown.map((o) => {
-      const key = o.room.toLowerCase();
-      const about = described.has(key) ? undefined : rooms.get(key);
-      described.add(key);
-      return `${o.room} ${clock(o.start)}-${clock(o.end)}${about ? ` (${about})` : ''}`;
+      const slot = `${o.room} ${clock(o.start)}-${clock(o.end)}`;
+      const room = rooms.get(o.room);
+      if (!room || described.has(room.code)) return slot;
+      described.add(room.code);
+      const about = cut(room.description || room.description_en, HISTORY_DESCRIPTION_CHARS);
+      return `${slot} (${bilingual(room.name, room.name_en)}, ${room.capacity} seats${about ? `: ${about}` : ''})`;
     });
     return [
       {

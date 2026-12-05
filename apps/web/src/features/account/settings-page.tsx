@@ -1,5 +1,11 @@
 import { LOCALES } from '@rooms/shared';
-import { MAX_PHONE, Phone, type EmailPrefs, type SessionUser } from '@rooms/shared/contracts';
+import {
+  MAX_PHONE,
+  MIN_PASSWORD_LENGTH,
+  Phone,
+  type EmailPrefs,
+  type SessionUser,
+} from '@rooms/shared/contracts';
 import { useMutation } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
@@ -273,9 +279,11 @@ function PasswordCard() {
       setTouched(false);
     },
   });
-  const tooShort = next.length > 0 && next.length < 12;
+  // The server counts Unicode code points, not UTF-16 units.
+  const nextLength = [...next].length;
+  const tooShort = nextLength > 0 && nextLength < MIN_PASSWORD_LENGTH;
   const mismatch = confirm.length > 0 && confirm !== next;
-  const ready = current.length > 0 && next.length >= 12 && confirm === next;
+  const ready = current.length > 0 && nextLength >= MIN_PASSWORD_LENGTH && confirm === next;
   const submit = (e: FormEvent) => {
     e.preventDefault();
     setTouched(true);
@@ -299,7 +307,9 @@ function PasswordCard() {
           label={t('account.password.next')}
           required
           error={
-            tooShort || (touched && next.length < 12) ? t('account.password.tooShort') : undefined
+            tooShort || (touched && nextLength < MIN_PASSWORD_LENGTH)
+              ? t('account.password.tooShort')
+              : undefined
           }
         >
           {(control) => (

@@ -1,10 +1,12 @@
-import type {
-  BatchResult,
-  PreviewRequest,
-  PreviewResponse,
-  RoomPage,
-  RoomSummary,
-  SubmitRequest,
+import {
+  MAX_ROOM_LOOKUP_CODES,
+  RoomCodeSpelling,
+  type BatchResult,
+  type NamedRef,
+  type PreviewRequest,
+  type PreviewResponse,
+  type RoomCodeMatches,
+  type SubmitRequest,
 } from '@rooms/shared/contracts';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api.ts';
@@ -36,16 +38,14 @@ export function useSubmitBooking() {
   });
 }
 
-const CODES_PER_REQUEST = 100;
-
-/** Bookable rooms with these codes (case-insensitive), looked up 100 at a time. */
-export async function roomsByCode(codes: readonly string[]): Promise<RoomSummary[]> {
-  const unique = [...new Set(codes.map((c) => c.trim()).filter(Boolean))];
-  const found: RoomSummary[] = [];
-  for (let i = 0; i < unique.length; i += CODES_PER_REQUEST) {
-    const chunk = unique.slice(i, i + CODES_PER_REQUEST);
-    const page = await api.get<RoomPage>('/rooms', { codes: chunk, pageSize: CODES_PER_REQUEST });
-    found.push(...page.items);
+/** Keyed by the spelling in the CSV. An ambiguous spelling maps to null. */
+export async function roomsByCode(codes: readonly string[]) {
+  const unique = [...new Set(codes)].filter((code) => RoomCodeSpelling.safeParse(code).success);
+  const found = new Map<string, NamedRef | null>();
+  for (let i = 0; i < unique.length; i += MAX_ROOM_LOOKUP_CODES) {
+    const chunk = unique.slice(i, i + MAX_ROOM_LOOKUP_CODES);
+    const matches = await api.post<RoomCodeMatches>('/rooms/resolve-codes', { codes: chunk });
+    for (const { requested, room } of matches) found.set(requested, room);
   }
   return found;
 }

@@ -1,6 +1,7 @@
 import type {
   CalendarResponse,
   CheckinRules,
+  RoomCodeMatches,
   RoomContact,
   RoomDetail,
   RoomPhoto,
@@ -17,6 +18,7 @@ import { AppError } from '../../lib/errors.ts';
 import { roomPredicate } from '../access/access.ts';
 import { visibleReview } from '../reviews/visible.ts';
 import { loadScheduleBook } from '../schedule/book.ts';
+import { keyedRoomCodes, roomCodeKey } from './codes.ts';
 
 export interface RoomRow {
   id: string;
@@ -206,6 +208,19 @@ export function hasAllTags(tagIds: readonly string[]): SQL {
 
 const likePattern = (s: string) => `%${s.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 
+export function matchBookableRoomCodes(
+  q: Queryable,
+  codes: readonly string[],
+): Promise<RoomCodeMatches> {
+  return q.query<RoomCodeMatches[number]>(sql`
+    select distinct on (input.code) input.code as requested,
+           case when r.code = input.code or count(*) over (partition by input.code) = 1
+                then ${ref('r')} end as room
+    from (${keyedRoomCodes(codes)}) as input
+    join rooms r on r.enabled and ${roomCodeKey(sql`r.code`)} = input.code_key
+    order by input.code, (r.code = input.code) desc`);
+}
+
 /** Directory search with filters; optionally only rooms free for a day and time span. */
 export async function listRooms(
   q: Queryable,
@@ -225,8 +240,8 @@ export async function listRooms(
   }
   if (query.ids) where.push(sql`r.id = any(${sql.param([...new Set(query.ids)])}::uuid[])`);
   if (query.codes) {
-    const codes = [...new Set(query.codes.map((c) => c.toLowerCase()))];
-    where.push(sql`lower(r.code) = any(${sql.param(codes)}::text[])`);
+    where.push(sql`${roomCodeKey(sql`r.code`)} in (
+      select code_key from (${keyedRoomCodes(query.codes)}) as input)`);
   }
   if (query.campusId) where.push(sql`r.campus_id = ${query.campusId}`);
   if (query.buildingId) where.push(sql`r.building_id = ${query.buildingId}`);

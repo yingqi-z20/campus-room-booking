@@ -136,21 +136,43 @@ test('adds sessions by teaching week and from CSV, then submits them as one batc
   await page.getByRole('button', { name: '加入清单' }).click();
   await expectToast(page, '已加入清单，现有 2 个场次');
 
-  // Two more from CSV; a wrong room code is pointed out by line.
+  // The CSV must still select LIB-A1 exactly when another enabled room differs only by case.
   await page.getByRole('tab', { name: '导入 CSV' }).click();
   const csv = page.getByLabel('CSV 内容');
-  await csv.fill(
-    `房间编号,日期,开始,结束\nLIB-A1,${first},10:00,11:00\nNOPE-1,${second},10:00,11:00`,
+  const variants = await db.rows<{ id: string }>(
+    `insert into rooms (id, code, name, campus_id, building_id, department_id, capacity, qr_token)
+     select uuidv7(), v.code, '另一间自习室', campus_id, building_id, department_id, 10, uuidv7()::text
+     from rooms r cross join (values ('lib-a1'), ('İ-101')) v(code)
+     where r.code = 'LIB-A1' returning id`,
   );
-  await page.getByRole('button', { name: '预览', exact: true }).click();
-  await expect(page.getByText('第 3 行：找不到可预约的房间“NOPE-1”')).toBeVisible();
-  await csv.fill(
-    `房间编号,日期,开始,结束\nLIB-A1,${first},10:00,11:00\nLIB-A1,${second},10:00,11:00`,
-  );
-  await page.getByRole('button', { name: '预览', exact: true }).click();
-  await expect(page.getByText('2 个场次可以加入清单')).toBeVisible();
-  await page.getByRole('button', { name: '加入清单' }).click();
-  await expectToast(page, '已加入清单，现有 4 个场次');
+  try {
+    await csv.fill(`房间编号,日期,开始,结束\ni\u0307-101,${first},10:00,11:00`);
+    await page.getByRole('button', { name: '预览', exact: true }).click();
+    await expect(page.getByText('1 个场次可以加入清单')).toBeVisible();
+
+    await csv.fill(
+      [
+        '房间编号,日期,开始,结束',
+        `LIB-A1,${first},10:00,11:00`,
+        `NOPE-1,${second},10:00,11:00`,
+        `LiB-A1,${second},10:00,11:00`,
+      ].join('\n'),
+    );
+    await page.getByRole('button', { name: '预览', exact: true }).click();
+    await expect(page.getByText('第 3 行：找不到可预约的房间“NOPE-1”')).toBeVisible();
+    await expect(
+      page.getByText('第 4 行：“LiB-A1”匹配多个房间，请按房间编号的原始大小写填写'),
+    ).toBeVisible();
+    await csv.fill(
+      `房间编号,日期,开始,结束\nLIB-A1,${first},10:00,11:00\nLIB-A1,${second},10:00,11:00`,
+    );
+    await page.getByRole('button', { name: '预览', exact: true }).click();
+    await expect(page.getByText('2 个场次可以加入清单')).toBeVisible();
+    await page.getByRole('button', { name: '加入清单' }).click();
+    await expectToast(page, '已加入清单，现有 4 个场次');
+  } finally {
+    await db.rows('delete from rooms where id = any($1::uuid[])', [variants.map((r) => r.id)]);
+  }
 
   await page.getByLabel('参加人数').fill('4');
   await page.getByRole('button', { name: '逐场预览' }).click();
