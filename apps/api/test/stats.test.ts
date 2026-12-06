@@ -375,7 +375,7 @@ describe('statistics overview', () => {
     expect(errorCode(bad)).toBe('VALIDATION_FAILED');
   });
 
-  it('paginates by catalog or booking figures before reading schedules', async () => {
+  it('only reads schedules or booking aggregates beyond the page when sorting requires them', async () => {
     const first = await w.room({ code: 'PAGE-A' });
     const second = await w.room({ code: 'PAGE-B' });
     const last = await w.room({ code: 'PAGE-C', checkin: { mode: 'app' } });
@@ -433,6 +433,27 @@ describe('statistics overview', () => {
           query,
         ).toEqual([[expected]]);
       }
+      const countedRooms = () =>
+        reads.mock.calls
+          .map(([s]) => dialect.sqlToQuery(s))
+          .filter((s) => s.sql.includes('as decision_seconds_sum'))
+          .map((s) => s.params[0]);
+      reads.mockClear();
+      expect(await load('sort=utilization&page=2')).toMatchObject({
+        items: [
+          {
+            room: { id: second },
+            approvedMinutes: 90,
+            bookings: { approved: 1 },
+            rating: { count: 1, average: 4 },
+          },
+        ],
+        total: 3,
+      });
+      expect(countedRooms()).toEqual([[second]]);
+      reads.mockClear();
+      expect(await load('sort=utilization&page=4')).toMatchObject({ items: [], total: 3 });
+      expect(countedRooms()).toEqual([]);
     } finally {
       reads.mockRestore();
     }

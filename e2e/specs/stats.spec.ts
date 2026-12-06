@@ -206,7 +206,7 @@ test('shows a room manager their own rooms only', async ({ page, signIn, phone }
   await snap(page, 'stats-manager');
 });
 
-test('changing the period resets the selected day and keeps the trend table open', async ({
+test('refreshes the trend, departments and weekday cells when the period changes', async ({
   page,
   signIn,
   phone,
@@ -229,7 +229,53 @@ test('changing the period resets the selected day and keeps the trend table open
   }
   await expect(readout).not.toContainText('使用率最高');
   await expect(readout).toContainText('已批准');
-  await page.getByLabel('统计期间').selectOption('d7');
+  const department = card(page, '院系与地点').getByRole('button', {
+    name: '计算机学院',
+    exact: true,
+  });
+  await expect(department).toBeVisible();
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    /\/admin\/stats\/overview\?/,
+    async (route) => {
+      await release.promise;
+      const response = await route.fetch();
+      const overview = (await response.json()) as Record<string, unknown>;
+      const hours = Array.from({ length: 7 }, (_, i) => ({
+        weekday: i + 1,
+        hour: 9,
+        openMinutes: 600_000,
+        approvedMinutes: 1,
+      }));
+      await route.fulfill({ response, json: { ...overview, hours } });
+    },
+    { times: 1 },
+  );
+  try {
+    await page.getByLabel('统计期间').selectOption('d7');
+    await expect(trend).toBeVisible();
+    await expect(department).toHaveCount(0);
+  } finally {
+    release.resolve();
+  }
+  await expect(department).toBeVisible();
   await expect(readout).toContainText('使用率最高');
   await expect(table.locator('tbody tr')).toHaveCount(7);
+
+  // The full percentages fit their own weekday cells, even across a narrow screen.
+  const hours = page.getByRole('table', { name: '按星期和钟点的使用率' });
+  const cells = hours.getByRole('cell', { name: '0.00017%', exact: true });
+  await expect(cells).toHaveCount(7);
+  expect(
+    await cells.evaluateAll((cells) =>
+      cells.every((cell) => {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        const text = range.getBoundingClientRect();
+        const bounds = cell.getBoundingClientRect();
+        return text.left >= bounds.left - 1 && text.right <= bounds.right + 1;
+      }),
+    ),
+  ).toBe(true);
+  await expectNoOverflow(page);
 });

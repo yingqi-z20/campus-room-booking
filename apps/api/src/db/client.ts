@@ -61,14 +61,19 @@ export class Tx implements Queryable {
 
   private run<T extends object>(q: SQL): Promise<pg.QueryResult<T>> {
     const query = compile(q);
-    const next = this.queue.then(() => {
+    const next = this.queue.then(async () => {
       if (this.closed) throw new Error('Transaction has ended');
-      return this.client.query<T>(query);
+      try {
+        return await this.client.query<T>(query);
+      } catch (err) {
+        // Already queued statements inherit this failure. Calls made after the error
+        // (e.g. ROLLBACK TO SAVEPOINT) can run as soon as those statements have settled.
+        this.queue = this.queue.catch(() => undefined);
+        throw err;
+      }
     });
-    // A failed statement rejects its queued siblings with the same database error.
     this.queue = next;
     return next.finally(() => {
-      // Once those statements settle, a caller can recover at a savepoint.
       if (this.queue === next) this.queue = Promise.resolve();
     });
   }

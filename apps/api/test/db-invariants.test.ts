@@ -234,15 +234,14 @@ describe('transactions', () => {
     await expect(late).rejects.toThrow('Transaction has ended');
   });
 
-  it('can recover at a savepoint after the failed queries settle', async () => {
+  it('can roll back to a savepoint as soon as the first queued query fails', async () => {
     const value = await t.db.tx(async (tx) => {
       await tx.exec(sql`savepoint before_read`);
-      const codes = await Promise.all([
-        sqlState(tx.one(sql`select 1 / 0`)),
-        sqlState(tx.one(sql`select 2`)),
-      ]);
-      expect(codes).toEqual(['22012', '22012']);
+      const first = sqlState(tx.one(sql`select 1 / 0`));
+      const siblings = Array.from({ length: 8 }, () => sqlState(tx.one(sql`select 2`)));
+      expect(await first).toBe('22012');
       await tx.exec(sql`rollback to savepoint before_read`);
+      expect(await Promise.all(siblings)).toEqual(Array(siblings.length).fill('22012'));
       return tx.one(sql`select 3 as value`);
     });
     expect(value).toEqual({ value: 3 });

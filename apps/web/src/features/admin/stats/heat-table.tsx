@@ -34,63 +34,65 @@ export function HourHeat({ cells }: { cells: readonly HourCell[] }) {
 
   return (
     <>
-      <table className="w-full table-fixed border-separate border-spacing-0.5 text-xs">
-        <caption className="sr-only">{t('stats.hoursCaption')}</caption>
-        <thead>
-          <tr>
-            <th className="w-12">
-              <span className="sr-only">{t('stats.hourColumn')}</span>
-            </th>
-            {weekdays.map((d) => (
-              <th key={d} scope="col" className="pb-1 font-medium text-muted">
-                {format.weekdayAt(d - 1)}
+      <div className="relative max-w-full overflow-x-auto">
+        <table className="w-full min-w-max border-separate border-spacing-0.5 text-xs">
+          <caption className="sr-only">{t('stats.hoursCaption')}</caption>
+          <thead>
+            <tr>
+              <th className="w-12">
+                <span className="sr-only">{t('stats.hourColumn')}</span>
               </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((h) => (
-            <tr key={h}>
-              <th
-                scope="row"
-                className="pr-1.5 text-right font-normal whitespace-nowrap text-muted tabular-nums"
-              >
-                {format.clock(h * 60)}
-              </th>
-              {weekdays.map((d) => {
-                const c = grid.get(d * 24 + h);
-                if (!c) {
+              {weekdays.map((d) => (
+                <th key={d} scope="col" className="pb-1 font-medium text-muted">
+                  {format.weekdayAt(d - 1)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((h) => (
+              <tr key={h}>
+                <th
+                  scope="row"
+                  className="pr-1.5 text-right font-normal whitespace-nowrap text-muted tabular-nums"
+                >
+                  {format.clock(h * 60)}
+                </th>
+                {weekdays.map((d) => {
+                  const c = grid.get(d * 24 + h);
+                  if (!c) {
+                    return (
+                      <td key={d} className="h-7 rounded-xs bg-paper">
+                        <span className="sr-only">{t('stats.hourClosed')}</span>
+                      </td>
+                    );
+                  }
+                  const ratio = ratioOf(c);
+                  const step = HEAT_STEPS[heatStep(ratio, max)];
                   return (
-                    <td key={d} className="h-7 rounded-xs bg-paper">
-                      <span className="sr-only">{t('stats.hourClosed')}</span>
+                    <td
+                      key={d}
+                      title={t('stats.hourCell', {
+                        weekday: format.weekdayAt(d - 1),
+                        from: format.clock(h * 60),
+                        to: format.clock(h * 60 + 60),
+                        used: hours(c.approvedMinutes),
+                        open: hours(c.openMinutes),
+                      })}
+                      className={cn(
+                        'h-7 rounded-xs text-center whitespace-nowrap tabular-nums',
+                        step ? step.className : 'text-muted ring-1 ring-line ring-inset',
+                      )}
+                    >
+                      {percent.format(ratio)}
                     </td>
                   );
-                }
-                const ratio = ratioOf(c);
-                const step = HEAT_STEPS[heatStep(ratio, max)];
-                return (
-                  <td
-                    key={d}
-                    title={t('stats.hourCell', {
-                      weekday: format.weekdayAt(d - 1),
-                      from: format.clock(h * 60),
-                      to: format.clock(h * 60 + 60),
-                      used: hours(c.approvedMinutes),
-                      open: hours(c.openMinutes),
-                    })}
-                    className={cn(
-                      'h-7 rounded-xs text-center whitespace-nowrap tabular-nums',
-                      step ? step.className : 'text-muted ring-1 ring-line ring-inset',
-                    )}
-                  >
-                    {percent.format(ratio)}
-                  </td>
-                );
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <div
         aria-hidden
         className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted"

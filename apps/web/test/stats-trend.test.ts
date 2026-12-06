@@ -146,3 +146,34 @@ it('uses the future shade for approved time and requests only after today', () =
     'bg-faint',
   ]);
 });
+
+it.each([
+  ['zh-CN', '本周（含未来日期）'],
+  ['en', 'Current week (includes future dates)'],
+] as const)('marks a weekly total that spans today in %s', async (locale, label) => {
+  await applyLocale(locale);
+  const week = (to: string) =>
+    renderToStaticMarkup(
+      createElement(TrendChart, {
+        today: '2026-12-09',
+        interval: 'week',
+        points: [
+          {
+            from: '2026-12-07',
+            to,
+            openMinutes: 60,
+            approvedMinutes: 30,
+            requests: 2,
+            approved: 1,
+          },
+        ],
+      }),
+    );
+  const mixed = week('2026-12-13');
+  // Both charts and the legend use stripes. The readout, legend and data table explain them.
+  expect(mixed.match(/repeating-linear-gradient/g)).toHaveLength(3);
+  expect(mixed.split(label)).toHaveLength(4);
+  const throughToday = week('2026-12-09');
+  expect(throughToday).not.toContain(label);
+  expect(throughToday).not.toContain('repeating-linear-gradient');
+});

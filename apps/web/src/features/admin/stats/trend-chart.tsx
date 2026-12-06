@@ -12,6 +12,8 @@ interface Column {
   parts: { share: number; className: string }[];
 }
 
+const MIXED_WEEK_BAR = `${FUTURE_BAR.className} bg-[repeating-linear-gradient(135deg,transparent_0_3px,var(--color-brand)_3px_6px)]`;
+
 /**
  * Utilization and requests over the period, one column per day or week, in two charts on the
  * same time axis (their scales differ). Pointing at, tapping or arrowing to a column shows its
@@ -45,14 +47,21 @@ export function TrendChart({
   );
   const shareTop = shareAxisMax(Math.max(0, ...shares.map((s) => s ?? 0)));
   const countTop = countAxisMax(Math.max(0, ...points.map((p) => p.requests)));
-  const future = points.map((p) => p.from > today);
-  const anyFuture = future.some(Boolean);
-  const approvedColor = (i: number) => (future[i] ? FUTURE_BAR.className : 'bg-brand');
+  const mixedWeek = points.find((p) => p.from <= today && p.to > today);
+  const anyFuture = points.some((p) => p.from > today);
+  const approvedColor = (p: TrendPoint) => {
+    if (p === mixedWeek) return MIXED_WEEK_BAR;
+    return p.from > today ? FUTURE_BAR.className : 'bg-brand';
+  };
 
-  const when = (p: TrendPoint) =>
-    interval === 'day'
-      ? format.shortDay(p.from)
-      : t('stats.weekRange', { from: format.monthDay(p.from), to: format.monthDay(p.to) });
+  const when = (p: TrendPoint) => {
+    if (interval === 'day') return format.shortDay(p.from);
+    const range = t('stats.weekRange', {
+      from: format.monthDay(p.from),
+      to: format.monthDay(p.to),
+    });
+    return p === mixedWeek ? `${range} · ${t('stats.weekIncludesFuture')}` : range;
+  };
 
   // An approved session can be kept when its opening hours are removed.
   const shown = active ?? peak ?? points.findIndex((p) => p.approved > 0);
@@ -93,14 +102,14 @@ export function TrendChart({
           : [
               {
                 share: Math.min(1, s / shareTop),
-                className: approvedColor(i),
+                className: approvedColor(p),
               },
             ],
     };
   });
-  const requestColumns: Column[] = points.map((p, i) => ({
+  const requestColumns: Column[] = points.map((p) => ({
     parts: [
-      { share: p.approved / countTop, className: approvedColor(i) },
+      { share: p.approved / countTop, className: approvedColor(p) },
       { share: (p.requests - p.approved) / countTop, className: 'bg-faint' },
     ],
   }));
@@ -196,6 +205,7 @@ export function TrendChart({
       >
         <Key className="bg-brand">{t('stats.legendApproved')}</Key>
         <Key className="bg-faint">{t('stats.legendOther')}</Key>
+        {mixedWeek ? <Key className={MIXED_WEEK_BAR}>{t('stats.weekIncludesFuture')}</Key> : null}
         {anyFuture ? <Key className={FUTURE_BAR.className}>{t('stats.legendFuture')}</Key> : null}
       </ul>
       <details className="mt-4 text-sm">

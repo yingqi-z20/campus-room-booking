@@ -348,7 +348,7 @@ function Overview({
           <Applicants rows={data.byApplicantDepartment} />
         </div>
       </div>
-      {groups ? <Groups overview={data} onDepartment={onDepartment} /> : null}
+      {groups ? <Groups overview={data} onDepartment={stale ? undefined : onDepartment} /> : null}
     </div>
   );
 }
@@ -440,7 +440,7 @@ function Groups({
   onDepartment,
 }: {
   overview: StatsOverview;
-  onDepartment: (id: string) => void;
+  onDepartment: ((id: string) => void) | undefined;
 }) {
   const { t } = useI18n();
   const [choice, setChoice] = useState<GroupBy>('department');
@@ -481,7 +481,7 @@ function Groups({
             <GroupName
               group={g}
               name={label(g.group)}
-              onFilter={by === 'department' ? () => onDepartment(g.group.id) : undefined}
+              onFilter={by === 'department' ? onDepartment : undefined}
             />
           ),
         }))}
@@ -497,7 +497,7 @@ function GroupName({
 }: {
   group: GroupStats;
   name: string;
-  onFilter?: (() => void) | undefined;
+  onFilter?: ((id: string) => void) | undefined;
 }) {
   const { t } = useI18n();
   return (
@@ -505,7 +505,7 @@ function GroupName({
       {onFilter ? (
         <button
           type="button"
-          onClick={onFilter}
+          onClick={() => onFilter(group.group.id)}
           title={t('stats.onlyThis', { name })}
           className="text-left font-medium text-ink hover:text-brand hover:underline"
         >

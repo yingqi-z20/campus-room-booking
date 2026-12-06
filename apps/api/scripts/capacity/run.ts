@@ -370,6 +370,17 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
   const p = f.people;
   const month = { from: addDays(f.today, -30), to: f.today };
   const overviewQuery = StatsOverviewQuery.parse(dashboardRange(f.today));
+  const assistantQuery = {
+    day: f.weekday,
+    attendees: 30,
+    earliest: 780,
+    latest: 1080,
+    duration: null,
+    tags: [f.projector],
+    campus: null,
+    resource: null,
+    keywords: ['安静'],
+  };
   const previewRows = Array.from({ length: 10 }, (_, i) => ({
     roomId: f.studyRoom,
     day: addDays(f.today, 1 + i),
@@ -490,24 +501,11 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
     },
     {
       name: '预约助手：查找（不含语言模型）',
-      run: (q) =>
-        // The candidates the model reads (12), ranked by a keyword in the descriptions.
-        findOptions(
-          q,
-          ctx,
-          p.student,
-          {
-            day: f.weekday,
-            attendees: 30,
-            earliest: 780,
-            latest: 1080,
-            duration: null,
-            tags: [f.projector],
-            campus: null,
-            keywords: ['安静'],
-          },
-          12,
-        ),
+      run: (q) => findOptions(q, ctx, p.student, assistantQuery, 12),
+    },
+    {
+      name: '预约助手：按“教室”查找资源（不含语言模型）',
+      run: (q) => findOptions(q, ctx, p.student, { ...assistantQuery, resource: '教室' }, 12),
     },
   ];
 }

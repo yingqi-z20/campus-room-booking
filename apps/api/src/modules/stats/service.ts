@@ -65,13 +65,11 @@ interface Counts {
 }
 
 /** The raw figures of one room: its counts, opening hours and approved time (minutes). */
-interface Part {
-  counts: Counts | undefined;
-  open: number;
-  used: number;
+interface Part extends Pick<UsageFigures, 'openMinutes' | 'approvedMinutes'> {
+  counts?: Counts;
 }
 
-const NO_PART: Part = { counts: undefined, open: 0, used: 0 };
+const NO_PART: Part = { openMinutes: 0, approvedMinutes: 0 };
 
 const CHUNK = 500;
 
@@ -124,8 +122,8 @@ export function trendBuckets(
 }
 
 /**
- * Where the overview adds up opening hours and approved time while `figures` goes through
- * them: by trend bucket, and by weekday and hour of the day. Everything is indexed by the
+ * Where the overview adds up opening hours and approved time while resolving schedules.
+ * Totals are grouped by trend bucket, and by weekday and hour. Everything is indexed by the
  * position of a day in the period, so the loop over rooms and days looks nothing up by key.
  */
 interface Spread {
@@ -186,8 +184,14 @@ function opening(slots: readonly Slot[], spread: Spread | undefined, day: number
   return minutes;
 }
 
-/** One aggregate per matching resource. Large reports can fetch all counts in one scan. */
-async function bookingCounts(q: Queryable, ids: readonly string[], f: Filter) {
+/** Add the booking aggregates only for the resources whose full figures are needed. */
+async function loadCounts(
+  q: Queryable,
+  ids: readonly string[],
+  f: Filter,
+  parts: ReadonlyMap<string, Part>,
+): Promise<void> {
+  if (!ids.length) return;
   const days = sql.join(dayRange(f.from, f.to), sql` and `);
   const rows = await q.query<Counts>(sql`
     select b.room_id, count(*)::int as total,
@@ -211,22 +215,22 @@ async function bookingCounts(q: Queryable, ids: readonly string[], f: Filter) {
       and ${visibleReview('v', 'b')}
     where b.room_id = any(${sql.param(ids)}::uuid[]) and ${days}
     group by b.room_id`);
-  return new Map(rows.map((row) => [row.room_id, row]));
+  for (const row of rows) {
+    const part = parts.get(row.room_id);
+    if (part) part.counts = row;
+  }
 }
 
-/** Raw figures of one batch. The overview also accumulates its trend and hour cells. */
-async function figures(
+/** Opening and approved minutes for one batch, also accumulated in the overview's charts. */
+async function loadMinutes(
   q: Queryable,
   ids: readonly string[],
   f: Filter,
+  parts: Map<string, Part>,
   spread?: Spread,
-  reportCounts?: ReadonlyMap<string, Counts>,
-): Promise<Map<string, Part>> {
-  const out = new Map<string, Part>();
-  if (ids.length === 0) return out;
+): Promise<void> {
   const days = sql.join(dayRange(f.from, f.to), sql` and `);
-  const [counts, approved, book] = await Promise.all([
-    reportCounts ?? bookingCounts(q, ids, f),
+  const [approved, book] = await Promise.all([
     q.query<{ room_id: string; day: string; start_min: number; end_min: number }>(sql`
       select b.room_id, b.day, b.start_min, b.end_min from bookings b
       where b.room_id = any(${sql.param(ids)}::uuid[]) and ${days} and b.status = 'approved'`),
@@ -274,28 +278,29 @@ async function figures(
           }
         }
       }
-      out.set(id, { counts: counts.get(id), open, used });
+      parts.set(id, { openMinutes: open, approvedMinutes: used });
     }
   }
-  return out;
 }
 
-/** `figures` of every room in `ids`, in chunks of `CHUNK` rooms to bound memory. */
-async function partsOf(
+/** Bound the approved spans and schedules held in memory at once. */
+async function minutesOf(
   q: Queryable,
   ids: readonly string[],
   f: Filter,
   spread?: Spread,
 ): Promise<Map<string, Part>> {
-  const out = new Map<string, Part>();
-  // Approved spans and schedules stay batched. Counts already fit in the per-resource map.
-  const counts = ids.length > CHUNK ? await bookingCounts(q, ids, f) : undefined;
+  const parts = new Map<string, Part>();
   for (let i = 0; i < ids.length; i += CHUNK) {
-    for (const [id, part] of await figures(q, ids.slice(i, i + CHUNK), f, spread, counts)) {
-      out.set(id, part);
-    }
+    await loadMinutes(q, ids.slice(i, i + CHUNK), f, parts, spread);
   }
-  return out;
+  return parts;
+}
+
+async function partsOf(q: Queryable, ids: readonly string[], f: Filter, spread?: Spread) {
+  const parts = await minutesOf(q, ids, f, spread);
+  await loadCounts(q, ids, f, parts);
+  return parts;
 }
 
 const round = (n: number, digits: number) => Math.round(n * 10 ** digits) / 10 ** digits;
@@ -311,8 +316,8 @@ function toFigures(parts: Iterable<Part>): UsageFigures {
   const list = [...parts];
   const sum = (pick: (c: Counts) => number | null) =>
     list.reduce((a, p) => a + (p.counts ? (pick(p.counts) ?? 0) : 0), 0);
-  const open = list.reduce((a, p) => a + p.open, 0);
-  const used = list.reduce((a, p) => a + p.used, 0);
+  const open = list.reduce((a, p) => a + p.openMinutes, 0);
+  const used = list.reduce((a, p) => a + p.approvedMinutes, 0);
   const decisions = sum((c) => c.decisions);
   const waiting = sum((c) => c.waiting);
   const ratings = sum((c) => c.ratings);
@@ -361,10 +366,12 @@ function toRoomStats(room: RoomRow, part: Part): RoomStats {
 }
 
 /** The figure a list sorted by `sort` compares; null when a room has none. */
-const RANK: Record<Exclude<StatsSort, 'room'>, (s: UsageFigures) => number | null> = {
+const RANK: Record<
+  Exclude<StatsSort, 'room' | 'utilization'>,
+  (s: UsageFigures) => number | null
+> = {
   requests: (s) => s.bookings.total,
   approved: (s) => s.bookings.approved,
-  utilization: utilizationOf,
   noShow: (s) => s.attendance.noShow,
   decision: (s) => s.decisionHours,
   rating: (s) => s.rating.average,
@@ -374,16 +381,21 @@ const RANK: Record<Exclude<StatsSort, 'room'>, (s: UsageFigures) => number | nul
  * Rooms (given in catalog order) ordered by `sort`. Rooms without the figure come last either
  * way, and rooms with equal figures stay in catalog order.
  */
-function sortRooms(items: RoomStats[], sort: StatsSort, order: SortOrder): RoomStats[] {
-  if (sort === 'room') return order === 'asc' ? items : items.toReversed();
-  const rank = RANK[sort];
+function sortRooms(
+  rooms: RoomRow[],
+  parts: ReadonlyMap<string, Part>,
+  sort: StatsSort,
+  order: SortOrder,
+): RoomRow[] {
+  if (sort === 'room') return order === 'asc' ? rooms : rooms.toReversed();
+  const rank = sort === 'utilization' ? utilizationOf : (p: Part) => RANK[sort](toFigures([p]));
+  const ranked = rooms.map((room) => ({ room, value: rank(parts.get(room.id) ?? NO_PART) }));
   const sign = order === 'asc' ? 1 : -1;
-  return items.toSorted((a, b) => {
-    const x = rank(a);
-    const y = rank(b);
+  ranked.sort(({ value: x }, { value: y }) => {
     if (x === null || y === null) return (x === null ? 1 : 0) - (y === null ? 1 : 0);
     return (x - y) * sign;
   });
+  return ranked.map((r) => r.room);
 }
 
 type RoomStatsQuery = Filter & {
@@ -394,23 +406,34 @@ type RoomStatsQuery = Filter & {
 };
 
 /** Totals and utilization rankings require opening hours for every matching resource. */
-async function rankedPage(q: Queryable, viewerId: string, query: RoomStatsQuery) {
+async function rankedPage(
+  q: Queryable,
+  viewerId: string,
+  query: RoomStatsQuery,
+  countScope: 'all' | 'page',
+) {
   const all = await q.query<RoomRow>(
     sql`${ROOM_SELECT} where ${roomWhere(viewerId, query)} ${ROOM_ORDER}`,
   );
-  const parts = await partsOf(
-    q,
-    all.map((r) => r.id),
-    query,
-  );
+  const ids = all.map((r) => r.id);
+  const parts =
+    countScope === 'all' ? await partsOf(q, ids, query) : await minutesOf(q, ids, query);
   const sort = query.sort ?? 'room';
-  const items = sortRooms(
-    all.map((r) => toRoomStats(r, parts.get(r.id) ?? NO_PART)),
-    sort,
-    query.order ?? defaultOrder(sort),
-  );
   const start = (query.page - 1) * query.pageSize;
-  return { items: items.slice(start, start + query.pageSize), total: all.length, parts };
+  const rooms = sortRooms(all, parts, sort, query.order ?? defaultOrder(sort)).slice(
+    start,
+    start + query.pageSize,
+  );
+  if (countScope === 'page') {
+    await loadCounts(
+      q,
+      rooms.map((r) => r.id),
+      query,
+      parts,
+    );
+  }
+  const items = rooms.map((r) => toRoomStats(r, parts.get(r.id) ?? NO_PART));
+  return { items, total: all.length, parts };
 }
 
 /** The original stats response includes totals across every page in the same snapshot. */
@@ -419,7 +442,9 @@ export async function roomStats(
   viewerId: string,
   query: RoomStatsQuery,
 ): Promise<StatsResponse> {
-  const { items, total, parts } = await db.readSnapshot((q) => rankedPage(q, viewerId, query));
+  const { items, total, parts } = await db.readSnapshot((q) =>
+    rankedPage(q, viewerId, query, 'all'),
+  );
   return {
     items,
     total,
@@ -482,7 +507,7 @@ async function readRoomStatsPage(
 ): Promise<RoomStatsPage> {
   const { page, pageSize, sort = 'room' } = query;
   if (sort === 'utilization') {
-    const { items, total } = await rankedPage(q, viewerId, query);
+    const { items, total } = await rankedPage(q, viewerId, query, 'page');
     return { items, total, page, pageSize };
   }
   const offset = (page - 1) * pageSize;
@@ -497,7 +522,7 @@ async function readRoomStatsPage(
     );
     total = count?.total ?? 0;
   }
-  const parts = await figures(
+  const parts = await partsOf(
     q,
     rows.map((r) => r.id),
     query,
@@ -668,7 +693,16 @@ async function readOverview(q: Queryable, viewerId: string, f: Filter): Promise<
 }
 
 /** All matching rooms as CSV rows (header first), in the reader's language. */
-export async function statsCsvRows(
+export function statsCsvRows(
+  db: Pick<Database, 'readSnapshot'>,
+  viewerId: string,
+  f: Filter,
+  locale: 'zh-CN' | 'en',
+): Promise<CsvValue[][]> {
+  return db.readSnapshot((q) => readStatsCsvRows(q, viewerId, f, locale));
+}
+
+async function readStatsCsvRows(
   q: Queryable,
   viewerId: string,
   f: Filter,
@@ -681,7 +715,7 @@ export async function statsCsvRows(
   const en = locale === 'en';
   for (let i = 0; i < rooms.length; i += CHUNK) {
     const chunk = rooms.slice(i, i + CHUNK);
-    const map = await figures(
+    const map = await partsOf(
       q,
       chunk.map((r) => r.id),
       f,

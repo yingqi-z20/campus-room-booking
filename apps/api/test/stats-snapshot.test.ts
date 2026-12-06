@@ -1,3 +1,4 @@
+import { parseCsv } from '@rooms/shared';
 import type { RoomStatsPage, StatsOverview, StatsResponse } from '@rooms/shared/contracts';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { sql } from '../src/db/client.ts';
@@ -104,7 +105,7 @@ it('keeps the empty page and its total together when another room becomes visibl
   expect(next.items).toHaveLength(1);
 });
 
-it.each(['room', 'approved'])(
+it.each(['room', 'approved', 'utilization'])(
   'keeps counts and minutes together when sorted by %s',
   async (sort) => {
     const room = await w.room();
@@ -142,7 +143,7 @@ it.each(['room', 'approved'])(
   },
 );
 
-it('keeps totals and the last room in one snapshot across batches', async () => {
+it('keeps the report and CSV internally consistent across batches', async () => {
   const catalog = await seedCatalog(t.ctx.db);
   const last = await w.room({ ...catalog, code: 'SNAP-Z' });
   await t.ctx.db.query(sql`
@@ -151,22 +152,31 @@ it('keeps totals and the last room in one snapshot across batches', async () => 
            ${catalog.departmentId}, 10, gen_random_uuid()::text from generate_series(1, 500) n`);
   const day = '2026-12-08';
   const { bookingIds } = await book(w.school.client, [{ roomId: last, day, start: 480, end: 570 }]);
+  const query = `from=${day}&to=${day}&departmentId=${catalog.departmentId}`;
   const load = async () => {
-    const res = await w.school.client.get(
-      `${API}/admin/stats?from=${day}&to=${day}&departmentId=${catalog.departmentId}&page=501&pageSize=1`,
-    );
-    expect(res.statusCode, res.body).toBe(200);
-    return res.json<StatsResponse>();
+    const [report, csv] = await Promise.all([
+      w.school.client.get(`${API}/admin/stats?${query}&page=501&pageSize=1`),
+      w.school.client.get(`${API}/admin/stats.csv?${query}`),
+    ]);
+    expect(report.statusCode, report.body).toBe(200);
+    expect(csv.statusCode, csv.body).toBe(200);
+    const [header = [], ...rows] = parseCsv(csv.body);
+    expect(rows).toHaveLength(501);
+    const lastRow = rows.at(-1);
+    return {
+      report: report.json<StatsResponse>(),
+      csvRow: Object.fromEntries(header.map((field, i) => [field, lastRow?.[i]])),
+    };
   };
 
   const holder = await t.ctx.db.pool.connect();
-  let first: StatsResponse;
+  let first: Awaited<ReturnType<typeof load>>;
   try {
     await holder.query('begin');
-    // Pause the first batch's schedule read after the report has counted every room.
+    // Both first batches have reached the schedule read. The last room is in the next batch.
     await holder.query('lock table room_day_exceptions in access exclusive mode');
     const reading = load();
-    await lockWaiters(t);
+    await lockWaiters(t, 2);
     await holder.query("update bookings set status = 'approved' where id = $1", [bookingIds[0]]);
     await holder.query('commit');
     first = await reading;
@@ -177,13 +187,12 @@ it('keeps totals and the last room in one snapshot across batches', async () => 
   const pending = { bookings: { pending: 1, approved: 0 }, approvedMinutes: 0 };
   const approved = { bookings: { pending: 0, approved: 1 }, approvedMinutes: 90 };
   expect(first).toMatchObject({
-    total: 501,
-    items: [{ room: { id: last }, ...pending }],
-    totals: pending,
+    report: { total: 501, items: [{ room: { id: last }, ...pending }], totals: pending },
+    csvRow: { 资源编号: 'SNAP-Z', 待审批: '1', 已批准: '0', 已批准分钟: '0', 使用率: '0%' },
   });
   expect(await load()).toMatchObject({
-    items: [{ room: { id: last }, ...approved }],
-    totals: approved,
+    report: { items: [{ room: { id: last }, ...approved }], totals: approved },
+    csvRow: { 资源编号: 'SNAP-Z', 待审批: '0', 已批准: '1', 已批准分钟: '90', 使用率: '25%' },
   });
 });
 
