@@ -25,7 +25,7 @@ import {
   type SignedIn,
   type TestApp,
 } from './support/app.ts';
-import { seedCatalog } from './support/fixtures.ts';
+import { insertBooking, seedBatch, seedCatalog } from './support/fixtures.ts';
 import {
   book,
   createBookingApp,
@@ -265,6 +265,66 @@ describe('room records', () => {
 });
 
 describe('room list and calendar', () => {
+  it('continues the best Unicode name matches before applying directory filters', async () => {
+    const prefix = 'a'.repeat(100);
+    const nameEn = `${prefix} Straße`;
+    const term = `${prefix} STRASSE`;
+    const small = await w.room({ nameEn, capacity: 10 });
+    const large = await w.room({ nameEn, capacity: 20 });
+    const partial = await w.room({ nameEn: `${nameEn} Annex`, capacity: 40 });
+    const params = new URLSearchParams({ q: term, matchResource: term, minCapacity: '15' });
+    const lookup = async () => {
+      const res = await user.client.get(`${API}/rooms?${params.toString()}`);
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json<RoomPage>().items.map((r) => r.id);
+    };
+    expect(await lookup()).toEqual([large]);
+    params.set('minCapacity', '30');
+    expect(await lookup()).toEqual([]);
+    params.delete('minCapacity');
+    params.delete('matchResource');
+    params.set('q', nameEn);
+    expect((await lookup()).sort()).toEqual([small, large, partial].sort());
+  });
+
+  it('requires the public rating before paging and counting directory matches', async () => {
+    const high = await w.room();
+    const low = await w.room();
+    const hidden = await w.room();
+    const unrated = await w.room();
+    const batchId = await seedBatch(t.ctx.db, user.userId);
+    for (const [roomId, score] of [
+      [high, 5],
+      [low, 3],
+      [hidden, 5],
+    ] as const) {
+      const bookingId = await insertBooking(t.ctx.db, {
+        batchId,
+        userId: user.userId,
+        roomId,
+        day: TODAY,
+        start: 480,
+        end: 570,
+        status: 'approved',
+      });
+      await t.ctx.db.query(sql`
+        insert into reviews (booking_id, user_id, room_id, score, body, hidden)
+        values (${bookingId}, ${user.userId}, ${roomId}, ${score}, '', ${roomId === hidden})`);
+    }
+    const url = `${API}/rooms?ids=${[high, low, hidden, unrated].join(',')}&pageSize=1`;
+    for (const [filter, total, ids] of [
+      ['minRating=1&sort=ratingDesc', 2, [high]],
+      ['minRating=4.5', 1, [high]],
+      ['minRating=4.5&page=2', 1, []],
+    ] as const) {
+      const res = await user.client.get(`${url}&${filter}`);
+      expect(res.statusCode, res.body).toBe(200);
+      const page = res.json<RoomPage>();
+      expect(page.total).toEqual(total);
+      expect(page.items.map((r) => r.id)).toEqual(ids);
+    }
+  });
+
   it('sorts the filtered directory before paging and breaks ties in catalog order', async () => {
     const two = await w.room({ code: 'A-2', name: '北京教室', nameEn: 'Zulu', capacity: 40 });
     const ten = await w.room({ code: 'A-10', name: '上海教室', nameEn: 'Alpha', capacity: 10 });

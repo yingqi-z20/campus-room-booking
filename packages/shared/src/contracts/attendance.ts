@@ -73,6 +73,12 @@ export const AttendanceRecord = z.object({
   restrictedUntil: Instant.nullable(),
   /** No-shows within the policy window that count towards the next restriction. */
   counting: z.number().int(),
+  /** All-time counts before applying the recent-history limit. No-shows exclude voided strikes. */
+  allTime: z.object({
+    restrictions: z.number().int(),
+    noShows: z.number().int(),
+    voidedNoShows: z.number().int(),
+  }),
   restrictions: z.array(Restriction),
   strikes: z.array(Strike),
 });

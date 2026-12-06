@@ -59,10 +59,19 @@ export function historyTurn(reply: AssistantReply, fallback: string): AssistantT
     return { role: 'assistant', content: (reply.message ?? fallback).slice(0, MAX_CONTENT) };
   }
   if (reply.kind === 'info') {
+    const facts = reply.facts;
     return {
       role: 'info',
       query: reply.query,
-      shown: infoReferences(reply.facts),
+      shown: infoReferences(facts),
+      ...(facts.topic === 'rooms' &&
+        facts.location && {
+          locationChoices: {
+            field: facts.location.field,
+            matches: facts.location.matches.map((m) => ({ code: m.code, campus: m.campus?.code })),
+          },
+        }),
+      ...(facts.topic === 'bookings' && facts.broaderName && { broaderName: facts.broaderName }),
       ...(reply.facts.topic === 'notifications' && reply.facts.nextCursor
         ? { nextCursor: reply.facts.nextCursor }
         : {}),

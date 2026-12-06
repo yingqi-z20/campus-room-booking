@@ -27,6 +27,9 @@ export const assistant = defineMessages(
     sendHint: 'Enter 发送，Shift + Enter 换行',
     failed: '没有得到回复：{message}',
     clarifyFallback: '请说明想查哪项资源或哪条记录。查可预约时段时，请附上日期。',
+    endOfNotifications: '已是最后一页，没有更早的匹配通知。',
+    emptyPreviousList: '上一页没有可按序号查看的记录。',
+    itemOutOfRange: '上一页共 {count} 条记录，请选择第 1 至 {count} 条。',
     info: {
       rooms: '资源资料',
       bookings: '本人预约',
@@ -36,15 +39,25 @@ export const assistant = defineMessages(
       firstMatches:
         '这里只列出符合“{term}”的前 {count} 项资源。可以选择一项，或提供楼宇名称缩小范围。',
       filterDirectory: '在资源目录中继续筛选',
+      directoryForTerm: '在目录中查看符合“{term}”的资源',
+      unknownLocation: '目录中找不到与“{term}”匹配的{field}。请提供完整名称或编号。',
+      chooseLocation: '请确认“{term}”指的是哪项{field}。',
+      moreLocations: '这里显示前 {count} 项。可以提供更完整的名称或编号。',
+      moreRooms: '这里只显示前 {count} 项，目录中还有符合条件的资源。',
       choose: '我指的是 {code}',
       openTimes: '开放时段 {times}',
       noPhotos: '暂无资源照片',
       bookingPage: '共 {total} 个场次，第 {page} 页',
+      broaderName: '查看资源名称含“{term}”的本人预约',
       checkin_none: '无需签到',
       checkin_app: '在“我的预约”签到',
       checkin_qr: '到场扫码签到',
       restrictedUntil: '预约限制至 {time}',
       unrestricted: '当前没有预约限制',
+      attendanceTotals:
+        '历史累计有效爽约 {noShows} 次，已撤销爽约 {voidedNoShows} 次，预约限制 {restrictions} 条。',
+      attendanceShown:
+        '本卡显示最近的爽约记录 {strikes} 条（含已撤销）和预约限制 {restrictions} 条。',
       active: '生效中',
       ended: '已结束',
       liftedAt: '{time} 解除',
@@ -103,6 +116,9 @@ export const assistant = defineMessages(
     failed: 'No answer: {message}',
     clarifyFallback:
       'Which resource or record would you like to look up? Include a date when looking for available times.',
+    endOfNotifications: 'You have reached the last page of matching notifications.',
+    emptyPreviousList: 'The previous list has no records to select.',
+    itemOutOfRange: 'Choose a record numbered 1 through {count} on the previous page.',
     info: {
       rooms: 'Resource information',
       bookings: 'Your bookings',
@@ -112,15 +128,28 @@ export const assistant = defineMessages(
       firstMatches:
         'Showing the first {count} matches for “{term}”. Choose a resource or give a building name to narrow the search.',
       filterDirectory: 'Filter matches in the resource directory',
+      directoryForTerm: 'View resources matching “{term}” in the directory',
+      unknownLocation:
+        'No catalog match for “{term}” in {field}. Please provide the full name or code.',
+      chooseLocation: 'Which entry in {field} did you mean by “{term}”?',
+      moreLocations:
+        'Showing the first {count} matches. You can give a more specific name or code.',
+      moreRooms:
+        'Showing the first {count} resources. More matches are available in the directory.',
       choose: 'I mean {code}',
       openTimes: 'Opening times {times}',
       noPhotos: 'No resource photos yet',
       bookingPage: '{total} sessions · page {page}',
+      broaderName: 'Show my bookings for resource names containing “{term}”',
       checkin_none: 'No check-in required',
       checkin_app: 'Check in from My bookings',
       checkin_qr: 'Scan the QR code on site',
       restrictedUntil: 'Booking restricted until {time}',
       unrestricted: 'You have no active booking restrictions',
+      attendanceTotals:
+        'All-time totals · No-shows {noShows} · Voided no-shows {voidedNoShows} · Restrictions {restrictions}',
+      attendanceShown:
+        'Recent records on this card · No-shows (including voided) {strikes} · Restrictions {restrictions}',
       active: 'Active',
       ended: 'Ended',
       liftedAt: 'Lifted at {time}',

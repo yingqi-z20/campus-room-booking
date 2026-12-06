@@ -48,7 +48,12 @@ it.each([
     createElement(
       MemoryRouter,
       null,
-      createElement(InfoCards, { facts, busy: false, onChoose: vi.fn() }),
+      createElement(InfoCards, {
+        facts,
+        query: { topic: 'bookings' },
+        busy: false,
+        onLookup: vi.fn(),
+      }),
     ),
   );
   expect(card).toContain(label);
@@ -73,6 +78,7 @@ it.each([
       policy: { threshold: 1, windowDays: 30, restrictDays: 7 },
       restrictedUntil,
       counting: 0,
+      allTime: { noShows: 12, voidedNoShows: 2, restrictions: 3 },
       restrictions: [
         {
           source: 'auto',
@@ -105,10 +111,17 @@ it.each([
       createElement(
         MemoryRouter,
         null,
-        createElement(InfoCards, { facts, busy: false, onChoose: vi.fn() }),
+        createElement(InfoCards, {
+          facts,
+          query: { topic: 'attendance' },
+          busy: false,
+          onLookup: vi.fn(),
+        }),
       ),
     );
     expect(card).toContain(count);
     expect(card).toContain(room);
+    expect(card).toContain(locale === 'en' ? 'No-shows 12' : '有效爽约 12 次');
+    expect(card).toContain(locale === 'en' ? 'No-shows (including voided) 1' : '爽约记录 1 条');
   },
 );

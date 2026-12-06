@@ -141,12 +141,16 @@ export const ROOM_LIST_SORTS = [
 /** Each of a stored code's 64 characters can fold to up to three, including combining marks. */
 export const RoomCodeSpelling = RequiredText(64 * 3);
 export const MAX_ROOM_LOOKUP_CODES = 100;
+export const MAX_ROOM_SEARCH_LENGTH = 120;
 
 export const RoomListQuery = PageQuery.extend({
   sort: z.enum(ROOM_LIST_SORTS).default('default'),
   /** Interface language for name ordering. Defaults to the reader's language. */
   sortLocale: LocaleSchema.optional(),
-  q: Text(100).optional(),
+  q: Text(MAX_ROOM_SEARCH_LENGTH).optional(),
+  /** Continue a resource lookup at its best matching code or name, before other filters. */
+  matchResource: RequiredText(MAX_ROOM_SEARCH_LENGTH).optional(),
+  minRating: z.coerce.number().min(1).max(5).optional(),
   campusId: Id.optional(),
   buildingId: Id.optional(),
   departmentId: Id.optional(),

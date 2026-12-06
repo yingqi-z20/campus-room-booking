@@ -8,6 +8,7 @@ import {
   MyBookingArgs,
   MyNotificationArgs,
   RoomInfoArgs,
+  type AssistantClarifyReply,
   type AssistantFacts,
   type AssistantListRef,
   type AssistantRequest,
@@ -18,11 +19,11 @@ import { z } from 'zod';
 import { sql, type Queryable } from '../../db/client.ts';
 import { attendanceRecord } from '../attendance/service.ts';
 import { myBookings } from '../bookings/queries.ts';
-import { resolveTagCodes } from '../catalog/service.ts';
+import { matchingLocations, resolveTagCodes } from '../catalog/service.ts';
 import { listNotifications } from '../notifications/service.ts';
 import { roomReviews } from '../reviews/service.ts';
 import { comparePublicRatings, roomRatingJoin, type PublicRatingRow } from '../reviews/visible.ts';
-import { matchingRooms, roomCodeKey } from '../rooms/codes.ts';
+import { matchingRooms } from '../rooms/codes.ts';
 import {
   hasAllTags,
   loadContacts,
@@ -80,10 +81,14 @@ export function readInfoQuery(
   const parsed = AssistantInfoQuery.safeParse({ ...args, topic });
   if (!parsed.success) return null;
   const q = parsed.data;
+  // An item refers to the displayed record even if it no longer matches the list filters.
+  if ((q.topic === 'bookings' || q.topic === 'notifications') && q.item !== undefined)
+    return { topic: q.topic, item: q.item };
   if (q.topic === 'bookings' && q.from && q.to && q.from > q.to) return null;
+  if (q.topic === 'bookings' && q.resource && q.resourceNameContains) return null;
   if (q.topic === 'notifications' && q.older) {
     const prev = lastList(history, 'notifications');
-    if (q.item || !prev?.nextCursor || prev.query.topic !== 'notifications') return null;
+    if (prev?.query.topic !== 'notifications') return null;
     return { ...q, unread: prev.query.unread };
   }
   if (
@@ -130,22 +135,44 @@ async function lookupRooms(
   const ranked = query.highestRated || query.minRating !== undefined;
   const terms = query.resources.length ? [...new Set(query.resources)] : [''];
   const filters = [sql`r.enabled`];
-  if (query.attendees) filters.push(sql`r.capacity >= ${query.attendees}`);
-  for (const [alias, term] of [
-    ['c', query.campus],
-    ['b', query.building],
-    ['d', query.department],
+  const directoryFilters: NonNullable<RoomFacts['directoryFilters']> = {};
+  if (query.attendees) {
+    directoryFilters.minCapacity = query.attendees;
+    filters.push(sql`r.capacity >= ${query.attendees}`);
+  }
+  for (const [field, table, column] of [
+    ['campus', 'campuses', sql`r.campus_id`],
+    ['building', 'buildings', sql`r.building_id`],
+    ['department', 'departments', sql`r.department_id`],
   ] as const) {
+    const term = query[field];
     if (!term) continue;
-    const names = ['code', 'name', 'name_en'].map((column) =>
-      roomCodeKey(sql.raw(`${alias}.${column}`)),
-    );
-    filters.push(sql`${roomCodeKey(sql`${term}::text`)} in (${sql.join(names, sql`, `)})`);
+    const matches = await matchingLocations(q, table, term, directoryFilters.campusId, LIMIT + 1);
+    const match = matches[0];
+    if (!match || matches.length > 1 || match.suggestion) {
+      return {
+        topic: 'rooms',
+        sections: query.sections,
+        items: [],
+        choices: [],
+        location: {
+          field,
+          term,
+          matches: matches
+            .slice(0, LIMIT)
+            .map(({ id, code, name, nameEn, campus }) => ({ id, code, name, nameEn, campus })),
+          hasMore: matches.length > LIMIT,
+        },
+      };
+    }
+    directoryFilters[`${field}Id`] = match.id;
+    filters.push(sql`${column} = ${match.id}`);
   }
   if (query.tags?.length) {
     const tags = await resolveTagCodes(q, query.tags);
     if (!tags) return null;
-    filters.push(hasAllTags(tags.map((tag) => tag.id)));
+    directoryFilters.tagIds = tags.map((tag) => tag.id);
+    filters.push(hasAllTags(directoryFilters.tagIds));
   }
   if (query.minRating !== undefined) filters.push(sql`rating_avg >= ${query.minRating}`);
   const groups = await Promise.all(
@@ -153,12 +180,11 @@ async function lookupRooms(
       const rows = await q.query<NamedRef & PublicRatingRow & { exact: boolean }>(sql`
       select r.id, r.code, r.name, r.name_en as "nameEn", ${term ? sql`m.exact` : sql`false`} as exact,
              ${ranked ? sql`rating_avg, rating_count` : sql`null as rating_avg, 0 as rating_count`}
-      from rooms r join campuses c on c.id = r.campus_id join buildings b on b.id = r.building_id
-      join departments d on d.id = r.department_id ${ranked ? roomRatingJoin : sql``}
+      from rooms r ${ranked ? roomRatingJoin : sql``}
       ${term ? sql`join (${matchingRooms(term, sql`r.enabled`)}) m on m.id = r.id` : sql``}
       where ${sql.join(filters, sql` and `)}
       order by ${ranked ? sql`rating_avg desc nulls last, rating_count desc,` : sql``} r.code, r.id
-      limit ${term && !ranked ? LIMIT + 1 : LIMIT}`);
+      limit ${LIMIT + 1}`);
       const namedId = rows.length === 1 && rows[0]?.exact ? rows[0].id : undefined;
       const matches = ranked && !namedId ? rows.filter((r) => r.rating_avg !== null) : rows;
       return { term, matches, namedId };
@@ -208,7 +234,22 @@ async function lookupRooms(
       });
     }),
   );
-  return { topic: 'rooms', sections, items, choices };
+  const hasMore = ordered.length > items.length;
+  if (hasMore && query.resources.length) {
+    directoryFilters.terms = groups
+      .filter(({ matches }) => matches.some((r) => !onPage.has(r.id)))
+      .map(({ term }) => term);
+  }
+  // Broad rating lookups exclude resources without public reviews.
+  if (ranked) directoryFilters.minRating = query.minRating ?? 1;
+  return {
+    topic: 'rooms',
+    sections,
+    items,
+    choices,
+    hasMore,
+    ...(hasMore || choices.some((choice) => choice.hasMore) ? { directoryFilters } : {}),
+  };
 }
 
 /** Resume the last list of this kind. The domain service checks ownership on every read. */
@@ -242,20 +283,38 @@ export function withEarlierLists(
   return [...lists, ...history];
 }
 
+const endOfNotifications = {
+  kind: 'clarify',
+  message: null,
+  detail: { reason: 'endOfNotifications' },
+} as const;
+
 export async function lookupInfo(
   q: Queryable,
   userId: string,
   query: AssistantInfoQuery,
   history: History,
   today: string,
-): Promise<AssistantFacts | null> {
+): Promise<AssistantFacts | AssistantClarifyReply | null> {
+  const prev =
+    query.topic === 'bookings' || query.topic === 'notifications'
+      ? lastList(history, query.topic)
+      : undefined;
+  const item = 'item' in query ? query.item : undefined;
+  const id = item ? prev?.shown[item - 1]?.id : undefined;
+  if (item && (!id || item > LIMIT)) {
+    if (!prev) return null;
+    return {
+      kind: 'clarify',
+      message: null,
+      detail: { reason: 'itemOutOfRange', count: Math.min(prev.shown.length, LIMIT) },
+    };
+  }
   switch (query.topic) {
     case 'rooms':
       return lookupRooms(q, userId, query, today);
     case 'bookings': {
-      const id = query.item ? lastList(history, query.topic)?.shown[query.item - 1]?.id : undefined;
-      if (query.item && !id) return null;
-      const { items, total, page } = await myBookings(
+      const { items, total, page, broaderName } = await myBookings(
         q,
         userId,
         {
@@ -266,24 +325,35 @@ export async function lookupInfo(
           page: id ? 1 : (query.page ?? 1),
           pageSize: LIMIT,
         },
-        { id, from: query.from, to: query.to, resource: query.resource },
+        {
+          id,
+          from: query.from,
+          to: query.to,
+          resource: query.resource,
+          resourceNameContains: query.resourceNameContains,
+        },
       );
-      return { topic: 'bookings', items: items.map((b) => AssistantBooking.parse(b)), total, page };
+      return {
+        topic: 'bookings',
+        items: items.map((b) => AssistantBooking.parse(b)),
+        total,
+        page,
+        broaderName,
+      };
     }
     case 'attendance': {
       const record = await attendanceRecord(q, userId, userId);
       return { topic: 'attendance', ...AssistantAttendance.parse(record) };
     }
     case 'notifications': {
-      const prev = lastList(history, query.topic);
-      const id = query.item ? prev?.shown[query.item - 1]?.id : undefined;
-      if (query.item && !id) return null;
+      if (query.older && !prev?.nextCursor) return endOfNotifications;
       const { items, unread, nextCursor } = await listNotifications(
         q,
         userId,
         { unread: query.unread, limit: LIMIT, cursor: query.older ? prev?.nextCursor : undefined },
         { id },
       );
+      if (query.older && !items.length && !nextCursor) return endOfNotifications;
       return { topic: 'notifications', items, unread, nextCursor };
     }
   }
@@ -306,6 +376,18 @@ export function infoForModel(
       return {
         topic: facts.topic,
         sections: facts.sections,
+        hasMore: facts.hasMore,
+        location: facts.location && {
+          field: facts.location.field,
+          term: facts.location.term,
+          hasMore: facts.location.hasMore,
+          matches: facts.location.matches.map(({ code, name, nameEn, campus }) => ({
+            code,
+            name,
+            nameEn,
+            campus: campus && { code: campus.code, name: campus.name, nameEn: campus.nameEn },
+          })),
+        },
         choices: facts.choices.map(({ term, matches, hasMore }) => ({
           term,
           hasMore,
@@ -357,6 +439,7 @@ export function infoForModel(
         currentCampusTime: localTime(now.toISOString()),
         page: facts.page,
         total: facts.total,
+        broaderName: facts.broaderName,
         items: facts.items.map((b) => ({
           resource: b.room.code,
           name: b.room.name,
@@ -386,8 +469,12 @@ export function infoForModel(
       return {
         topic: facts.topic,
         policy: facts.policy,
+        allTime: facts.allTime,
+        cardCounts: { restrictions: facts.restrictions.length, strikes: facts.strikes.length },
         noShowsTowardNextRestriction: facts.counting,
         restrictedUntil: localTime(facts.restrictedUntil),
+        moreRestrictions: facts.restrictions.length > LIMIT,
+        moreStrikes: facts.strikes.length > LIMIT,
         restrictions: facts.restrictions
           .slice(0, LIMIT)
           .map(({ source, startsAt, endsAt, active, lifted }) => ({

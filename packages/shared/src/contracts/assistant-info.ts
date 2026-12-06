@@ -6,7 +6,14 @@ import { Code } from './catalog.ts';
 import { CursorQuery, Day, Id, RequiredText } from './common.ts';
 import { NotificationList } from './notifications.ts';
 import { PublicReview, RoomReviews } from './reviews.ts';
-import { CalendarBooking, CalendarDay, RoomContact, RoomDetail, RoomPhoto } from './rooms.ts';
+import {
+  CalendarBooking,
+  CalendarDay,
+  MAX_ROOM_SEARCH_LENGTH,
+  RoomContact,
+  RoomDetail,
+  RoomPhoto,
+} from './rooms.ts';
 
 export const RatingPreference = z.object({
   highestRated: z
@@ -25,12 +32,11 @@ const item = z
   .number()
   .int()
   .min(1)
-  .max(6)
   .optional()
   .describe('Number of an item in the last list of this kind, for a follow-up');
 export const RoomInfoArgs = RatingPreference.extend({
   resources: z
-    .array(RequiredText(120))
+    .array(RequiredText(MAX_ROOM_SEARCH_LENGTH))
     .max(6)
     .default([])
     .describe(
@@ -57,6 +63,11 @@ export const MyBookingArgs = z.object({
   from: Day.optional(),
   to: Day.optional(),
   resource: RequiredText(120).optional(),
+  resourceNameContains: RequiredText(120)
+    .optional()
+    .describe(
+      'Use instead of resource only when explicitly asked to include names containing this text',
+    ),
   status: z.array(BookingStatus).max(6).optional(),
   item,
   page: z.number().int().min(1).max(10_000).optional(),
@@ -124,6 +135,8 @@ export const AssistantBooking = BookingOut.pick({
   checkin: true,
 });
 export const AssistantAttendance = AttendanceRecord.extend({
+  /** Older replies saved in this tab have only the recent history. */
+  allTime: AttendanceRecord.shape.allTime.optional(),
   restrictions: z.array(
     Restriction.pick({
       source: true,
@@ -136,11 +149,35 @@ export const AssistantAttendance = AttendanceRecord.extend({
     }),
   ),
 });
+const locationField = z.enum(['campus', 'building', 'department']);
 export const AssistantFacts = z.discriminatedUnion('topic', [
   z.object({
     topic: z.literal('rooms'),
     sections: RoomInfoArgs.shape.sections,
     items: z.array(AssistantInfoRoom),
+    /** More matching resources exist than the card can display. */
+    hasMore: z.boolean().optional(),
+    /** Resolved filters for continuing this lookup in the directory. */
+    directoryFilters: z
+      .object({
+        campusId: Id.optional(),
+        buildingId: Id.optional(),
+        departmentId: Id.optional(),
+        tagIds: z.array(Id).max(20).optional(),
+        minCapacity: RoomInfoArgs.shape.attendees,
+        minRating: RatingPreference.shape.minRating,
+        /** Terms with additional ranked results, each continued separately. */
+        terms: RoomInfoArgs.shape.resources.removeDefault().optional(),
+      })
+      .optional(),
+    location: z
+      .object({
+        field: locationField,
+        term: z.string(),
+        matches: z.array(NamedRef.extend({ campus: NamedRef.nullable() })),
+        hasMore: z.boolean(),
+      })
+      .optional(),
     /** Unresolved search terms with alternative resources, or an empty list for no match. */
     choices: z.array(
       z.object({ term: z.string(), matches: z.array(NamedRef), hasMore: z.boolean().optional() }),
@@ -151,6 +188,7 @@ export const AssistantFacts = z.discriminatedUnion('topic', [
     items: z.array(AssistantBooking),
     total: z.number().int(),
     page: z.number().int(),
+    broaderName: z.string().optional(),
   }),
   AssistantAttendance.extend({ topic: z.literal('attendance') }),
   NotificationList.extend({
@@ -164,6 +202,13 @@ export const AssistantInfoTurn = z.object({
   role: z.literal('info'),
   query: AssistantInfoQuery,
   shown: z.array(z.object({ id: Id, room: Code.optional() })).max(36),
+  locationChoices: z
+    .object({
+      field: locationField,
+      matches: z.array(z.object({ code: Code, campus: Code.optional() })).max(6),
+    })
+    .optional(),
+  broaderName: MyBookingArgs.shape.resourceNameContains,
   nextCursor: CursorQuery.shape.cursor,
 });
 

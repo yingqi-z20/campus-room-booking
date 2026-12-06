@@ -1,8 +1,14 @@
 import { mondayOf } from '@rooms/shared';
-import type { AssistantFacts, AssistantInfoRoom } from '@rooms/shared/contracts';
+import type {
+  AssistantFacts,
+  AssistantInfoQuery,
+  AssistantInfoRoom,
+  AssistantRequest,
+} from '@rooms/shared/contracts';
 import { Link } from 'react-router';
 import { useFormat } from '../../i18n/format.ts';
 import { useI18n } from '../../i18n/index.ts';
+import { toQuery } from '../../lib/base.ts';
 import { AttendanceBadge, StatusBadge } from '../../ui/badge.tsx';
 import { Button } from '../../ui/button.tsx';
 import { Card } from '../../ui/layout.tsx';
@@ -13,6 +19,89 @@ import { RoomContacts, RoomPhotos } from '../rooms/room-photos.tsx';
 
 type RoomFacts = Extract<AssistantFacts, { topic: 'rooms' }>;
 const linkClass = 'font-medium text-brand hover:underline';
+
+function DirectoryLink({
+  filters,
+  term,
+  label,
+}: {
+  filters: RoomFacts['directoryFilters'];
+  term?: string;
+  label?: string;
+}) {
+  const { t } = useI18n();
+  const search = toQuery({
+    q: term,
+    matchResource: term,
+    campus: filters?.campusId,
+    building: filters?.buildingId,
+    department: filters?.departmentId,
+    tags: filters?.tagIds,
+    seats: filters?.minCapacity,
+    minRating: filters?.minRating,
+    sort: filters?.minRating === undefined ? undefined : 'ratingDesc',
+  });
+  return (
+    <Link className={linkClass} to={{ pathname: '/', search }}>
+      {label ?? t('assistant.info.filterDirectory')}
+    </Link>
+  );
+}
+
+function ChoiceButton({
+  label,
+  busy,
+  onClick,
+}: {
+  label: string;
+  busy: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Button
+      size="sm"
+      className="h-auto min-h-8 max-w-full py-1 text-start"
+      disabled={busy}
+      onClick={onClick}
+    >
+      <span className="min-w-0 wrap-anywhere whitespace-normal">{label}</span>
+    </Button>
+  );
+}
+
+function LocationChoices({
+  location,
+  busy,
+  onChoose,
+}: {
+  location: NonNullable<RoomFacts['location']>;
+  busy: boolean;
+  onChoose: (code: string) => void;
+}) {
+  const { t } = useI18n();
+  const format = useFormat();
+  const { field, term, matches, hasMore } = location;
+  const params = { field: t(`rooms.directory.${field}`), term };
+  if (!matches.length) return <p>{t('assistant.info.unknownLocation', params)}</p>;
+  return (
+    <div className="space-y-2">
+      <p>{t('assistant.info.chooseLocation', params)}</p>
+      {hasMore && <p>{t('assistant.info.moreLocations', { count: matches.length })}</p>}
+      <div className="flex flex-wrap gap-2">
+        {matches.map((m) => (
+          <ChoiceButton
+            key={m.id}
+            busy={busy}
+            label={[m.campus && format.name(m.campus), format.name(m), m.code]
+              .filter(Boolean)
+              .join(' · ')}
+            onClick={() => onChoose(m.code)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function ResourceFacts({
   room,
@@ -111,23 +200,55 @@ function ResourceFacts({
 
 export function InfoCards({
   facts,
-  onChoose,
+  query,
+  onLookup,
   busy,
 }: {
   facts: AssistantFacts;
-  onChoose: (term: string, code: string) => void;
+  query: AssistantInfoQuery;
+  onLookup: (message: string, lookup: Pick<AssistantRequest, 'roomInfo' | 'bookingInfo'>) => void;
   busy: boolean;
 }) {
   const { t, tr } = useI18n();
   const format = useFormat();
   let content;
   switch (facts.topic) {
-    case 'rooms':
+    case 'rooms': {
+      const location = facts.location;
       content = (
         <>
+          {location && query.topic === 'rooms' && (
+            <LocationChoices
+              location={location}
+              busy={busy}
+              onChoose={(code) =>
+                onLookup(t('assistant.info.choose', { code }), {
+                  roomInfo: { ...query, [location.field]: code },
+                })
+              }
+            />
+          )}
           {facts.items.map((room) => (
             <ResourceFacts key={room.id} room={room} sections={facts.sections} />
           ))}
+          {facts.hasMore && (
+            <div className="space-y-1">
+              <p>{t('assistant.info.moreRooms', { count: facts.items.length })}</p>
+              {facts.directoryFilters?.terms?.length ? (
+                facts.directoryFilters.terms.map((term) => (
+                  <p key={term}>
+                    <DirectoryLink
+                      filters={facts.directoryFilters}
+                      term={term}
+                      label={t('assistant.info.directoryForTerm', { term })}
+                    />
+                  </p>
+                ))
+              ) : (
+                <DirectoryLink filters={facts.directoryFilters} />
+              )}
+            </div>
+          )}
           {facts.choices.map(({ term, matches, hasMore }) => (
             <div key={term} className="space-y-2">
               <p>
@@ -140,36 +261,54 @@ export function InfoCards({
               </p>
               <div className="flex flex-wrap gap-2">
                 {matches.map((r) => (
-                  <Button
+                  <ChoiceButton
                     key={r.id}
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => onChoose(term, r.code)}
-                  >
-                    {r.code} · {format.name(r)}
-                  </Button>
+                    label={`${r.code} · ${format.name(r)}`}
+                    busy={busy}
+                    onClick={() => {
+                      if (query.topic !== 'rooms') return;
+                      const resources = query.resources.map((value) =>
+                        value === term ? r.code : value,
+                      );
+                      onLookup(t('assistant.info.choose', { code: r.code }), {
+                        roomInfo: { ...query, resources },
+                      });
+                    }}
+                  />
                 ))}
               </div>
-              {hasMore && (
-                <Link
-                  className={linkClass}
-                  to={{ pathname: '/', search: new URLSearchParams({ q: term }).toString() }}
-                >
-                  {t('assistant.info.filterDirectory')}
-                </Link>
-              )}
+              {hasMore && <DirectoryLink filters={facts.directoryFilters} term={term} />}
             </div>
           ))}
         </>
       );
       break;
-    case 'bookings':
+    }
+    case 'bookings': {
+      const term = facts.broaderName;
       content = (
         <>
           {facts.items.length ? (
             <p>{t('assistant.info.bookingPage', { total: facts.total, page: facts.page })}</p>
           ) : (
             <p>{t('mine.list.emptyFiltered')}</p>
+          )}
+          {term && query.topic === 'bookings' && (
+            <ChoiceButton
+              label={t('assistant.info.broaderName', { term })}
+              busy={busy}
+              onClick={() =>
+                onLookup(t('assistant.info.broaderName', { term }), {
+                  bookingInfo: {
+                    resourceNameContains: term,
+                    when: query.when,
+                    status: query.status,
+                    from: query.from,
+                    to: query.to,
+                  },
+                })
+              }
+            />
           )}
           {facts.items.map((b) => (
             <article key={b.id} className="space-y-1 break-words">
@@ -210,6 +349,7 @@ export function InfoCards({
         </>
       );
       break;
+    }
     case 'attendance':
       content = (
         <>
@@ -224,6 +364,13 @@ export function InfoCards({
               days: facts.policy.windowDays,
               threshold: facts.policy.threshold,
               restrict: facts.policy.restrictDays,
+            })}
+          </p>
+          {facts.allTime && <p>{t('assistant.info.attendanceTotals', facts.allTime)}</p>}
+          <p>
+            {t('assistant.info.attendanceShown', {
+              strikes: facts.strikes.length,
+              restrictions: facts.restrictions.length,
             })}
           </p>
           {facts.restrictions.map((r, i) => (

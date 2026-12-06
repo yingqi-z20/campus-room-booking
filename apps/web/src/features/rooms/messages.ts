@@ -25,6 +25,7 @@ export const rooms = defineMessages(
       spanInvalid: '请填写有效的开始和结束时间',
       spanIncomplete: '填好日期、开始和结束时间后，才会按时段筛选。',
       clearFilters: '清除筛选',
+      minRating: '最低评分 {score} 分',
       sortLabel: '排序',
       sort: {
         default: '默认排序',
@@ -158,6 +159,7 @@ export const rooms = defineMessages(
       spanInvalid: 'Enter a valid start and end time',
       spanIncomplete: 'Fill in the date, start and end to filter by free time.',
       clearFilters: 'Clear filters',
+      minRating: 'Minimum rating {score}',
       sortLabel: 'Sort by',
       sort: {
         default: 'Default order',

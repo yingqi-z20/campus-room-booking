@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { addDays, weekday } from '@rooms/shared';
 import type {
   AssistantReply,
   AssistantRequest,
@@ -20,7 +21,15 @@ import {
   type Client,
   type TestApp,
 } from './support/app.ts';
-import { book, createBookingApp, createWorld, decide, NOW, type World } from './support/world.ts';
+import {
+  book,
+  createBookingApp,
+  createWorld,
+  decide,
+  NOW,
+  SLOTS,
+  type World,
+} from './support/world.ts';
 
 /** A stand-in for an OpenAI-compatible provider: answers with the queued replies. */
 interface Fake {
@@ -338,7 +347,7 @@ describe('booking assistant', () => {
       { day: '2026-12-08', duration: [30] },
       { day: '2026-12-08', minRating: ' ' },
       { day: '2026-12-08', minRating: '0x4' },
-      { day: '2026-12-08', highestRated: 'false' },
+      { day: '2026-12-08', highestRated: 'sometimes' },
       { day: 'tomorrow' },
     ]) {
       fake.replies.push(toolCall(args));
@@ -943,7 +952,7 @@ describe('looking up resource information and personal records', () => {
     const name = '北辰比较实验区';
     const empty = await w.room({ code: 'A-COMPARE-NEW', name, nameEn: 'Northern Studio' });
     const rated: string[] = [];
-    for (let i = 1; i <= 6; i++) {
+    for (let i = 1; i <= 7; i++) {
       rated.push(await w.room({ code: `COMPARE-${i}`, name, rules: { approvalMode: 'auto' } }));
     }
     const day = '2026-12-08';
@@ -982,8 +991,18 @@ describe('looking up resource information and personal records', () => {
         { code: 'A-COMPARE-NEW', rating: { average: null, count: 0 } },
       ],
     });
-    // This name is shared by seven resources. A separate exact name still gets a comparison card.
-    expect((await lookup([name])).items.map((r) => r.id)).toEqual(rated);
+    const ranking = await lookup([name], 4);
+    expect(ranking.items.map((r) => r.id)).toEqual(rated.slice(0, 6));
+    expect(ranking).toMatchObject({
+      hasMore: true,
+      directoryFilters: { terms: [name], minRating: 4 },
+    });
+    expect(lastExplanationFacts()).toMatchObject({ hasMore: true });
+    expect((await lookup([name, 'COMPARE-'])).directoryFilters).toMatchObject({
+      terms: [name, 'COMPARE-'],
+      minRating: 1,
+    });
+    // A separate exact name still gets a comparison card.
     expect((await lookup([name, 'NORTHERN STUDIO'])).items.map((r) => r.id)).toEqual([
       ...rated.slice(0, 5),
       empty,
@@ -1008,7 +1027,88 @@ describe('looking up resource information and personal records', () => {
     expect((await lookup('ref-', 20)).facts).toMatchObject({ items: [{ id: larger }] });
   });
 
-  it('accepts quoted numbers and omitted values only at the model tool boundary', async () => {
+  it('prefers exact location codes and resolves shared building names within a campus', async () => {
+    const user = await signIn(t);
+    const createEntry = async (
+      kind: 'campuses' | 'buildings' | 'departments',
+      code: string,
+      name: string,
+      campusId?: string,
+    ) => {
+      const res = await w.school.client.post(`${API}/admin/catalog/${kind}`, {
+        code,
+        name,
+        campusId,
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json<{ id: string }>().id;
+    };
+    const campus = await createEntry('campuses', 'Lookup-North', '北部园区');
+    const otherCampus = await createEntry('campuses', 'LOOKUP-NORTH', '北部新区');
+    const building = await createEntry('buildings', 'Lookup-Hall', '同名教学楼', campus);
+    const otherBuilding = await createEntry('buildings', 'LOOKUP-HALL', '同名教学楼', otherCampus);
+    const shortened = await createEntry('buildings', 'YF-BLDG', '逸夫教学楼', campus);
+    const department = await createEntry('departments', 'Lookup-Dept', '材料院');
+    const otherDepartment = await createEntry('departments', 'DEPT-OTHER', 'Lookup-Dept');
+    const room = await w.room({ campusId: campus, buildingId: building, departmentId: department });
+    await w.room({
+      campusId: otherCampus,
+      buildingId: otherBuilding,
+      departmentId: otherDepartment,
+    });
+
+    const lookup = async (roomInfo: NonNullable<AssistantRequest['roomInfo']>) => {
+      const res = await user.client.post(`${API}/assistant`, { message: '查看地点', roomInfo });
+      expect(res.statusCode, res.body).toBe(200);
+      const reply = res.json<AssistantReply>();
+      if (reply.kind !== 'info' || reply.facts.topic !== 'rooms') throw new Error(res.body);
+      return reply.facts;
+    };
+    for (const roomInfo of [
+      { campus: 'Lookup-North' },
+      { building: 'Lookup-Hall' },
+      { department: 'lookup-dept' },
+      { department: '材料' },
+      { campus: '北部园区', building: '同名教学楼' },
+    ]) {
+      expect(await lookup(roomInfo)).toMatchObject({ items: [{ id: room }] });
+    }
+    const campuses = (await lookup({ campus: 'lookup-north' })).location;
+    expect(campuses?.field).toBe('campus');
+    expect(campuses?.matches.map((m) => m.id).sort()).toEqual([campus, otherCampus].sort());
+    const buildings = (await lookup({ building: '同名教学楼' })).location;
+    expect(buildings?.field).toBe('building');
+    expect(new Map(buildings?.matches.map((m) => [m.id, m.campus?.id]))).toEqual(
+      new Map([
+        [building, campus],
+        [otherBuilding, otherCampus],
+      ]),
+    );
+    expect(await lookup({ building: '逸夫楼' })).toMatchObject({
+      location: {
+        term: '逸夫楼',
+        matches: [{ id: shortened, code: 'YF-BLDG', name: '逸夫教学楼' }],
+      },
+    });
+    expect(lastExplanationFacts()).toMatchObject({
+      location: { matches: [{ code: 'YF-BLDG', campus: { code: 'Lookup-North' } }] },
+    });
+    expect(JSON.stringify(lastExplanationFacts())).not.toContain(shortened);
+    const annex = await createEntry('buildings', 'YF-ANNEX', '新逸夫楼', otherCampus);
+    const possible = (await lookup({ building: '逸夫楼' })).location;
+    expect(possible?.matches.map((m) => m.id).sort()).toEqual([shortened, annex].sort());
+    expect(await lookup({ building: 'YF-BLDG' })).toMatchObject({
+      choices: [{ matches: [] }],
+      items: [],
+    });
+    expect(await lookup({ campus: '未建校区' })).toMatchObject({
+      items: [],
+      choices: [],
+      location: { field: 'campus', term: '未建校区', matches: [] },
+    });
+  });
+
+  it('accepts quoted scalars and optional placeholders only at the model tool boundary', async () => {
     const user = await signIn(t);
     fake.replies.push(
       toolCall({
@@ -1017,14 +1117,14 @@ describe('looking up resource information and personal records', () => {
         attendees: ' 12 ',
         duration: '90',
         minRating: '4.5',
-        highestRated: null,
+        highestRated: 'true',
         tags: null,
       }),
     );
     const search = await user.client.post(`${API}/assistant`, { message: '查询可约时段' });
     expect(search.json()).toMatchObject({
       kind: 'results',
-      query: { resource: null, attendees: 12, duration: 90, minRating: 4.5 },
+      query: { resource: null, attendees: 12, duration: 90, minRating: 4.5, highestRated: true },
     });
 
     const roomArgs = {
@@ -1033,7 +1133,9 @@ describe('looking up resource information and personal records', () => {
       minRating: '4.5',
       attendees: '12',
       days: '2',
-      highestRated: null,
+      highestRated: 'false',
+      from: '',
+      campus: '  ',
     };
     const rooms = await info(user.client, 'get_room_info', roomArgs);
     expect(rooms.query).toEqual({
@@ -1043,6 +1145,7 @@ describe('looking up resource information and personal records', () => {
       minRating: 4.5,
       attendees: 12,
       days: 2,
+      highestRated: false,
     });
     const bookings = await info(user.client, 'get_my_bookings', { page: '2', item: null });
     expect(bookings.query).toEqual({ topic: 'bookings', page: 2 });
@@ -1053,10 +1156,15 @@ describe('looking up resource information and personal records', () => {
       [{ role: 'info', query: { topic: 'notifications' }, shown: [{ id: crypto.randomUUID() }] }],
     );
     expect(notifications.query).toEqual({ topic: 'notifications', item: 1 });
+    expect(
+      (await info(user.client, 'get_my_notifications', { unread: 'true', older: 'false' })).query,
+    ).toEqual({ topic: 'notifications', unread: true, older: false });
     for (const invalid of [
       toolCall({ minRating: '5.1' }, 'get_room_info'),
       toolCall({ page: '1.5' }, 'get_my_bookings'),
       toolCall({ page: true }, 'get_my_bookings'),
+      toolCall({ unread: 'no' }, 'get_my_notifications'),
+      toolCall({ day: '', highestRated: 'true' }),
     ]) {
       fake.replies.push(invalid);
       const reply = await user.client.post(`${API}/assistant`, { message: '请查看' });
@@ -1065,22 +1173,40 @@ describe('looking up resource information and personal records', () => {
 
     const direct = await user.client.post(`${API}/assistant`, {
       message: '查询评分',
-      roomInfo: { minRating: '4.5' },
+      roomInfo: { highestRated: 'true' },
     });
     expect(direct.statusCode).toBe(400);
   });
 
-  it('tells the applicant and the model when more names match than the card can show', async () => {
+  it('reports more matches for ambiguous names and filter-only lookups', async () => {
     const user = await signIn(t);
     const term = '同名研修室';
+    const tag = await w.school.client.post(`${API}/admin/catalog/tags`, {
+      code: 'seminar-lookup',
+      name: '研修配套',
+    });
+    expect(tag.statusCode, tag.body).toBe(200);
+    const tagIds = [tag.json<{ id: string }>().id];
     const codes = Array.from({ length: 6 }, (_, index) => `NAMES-${index + 1}`);
-    for (const code of codes) await w.room({ code, name: term });
+    for (const code of codes) await w.room({ code, name: term, tagIds });
     for (const hasMore of [false, true]) {
-      if (hasMore) await w.room({ code: 'NAMES-7', name: term });
+      if (hasMore) await w.room({ code: 'NAMES-7', name: term, tagIds });
       const { facts } = await info(user.client, 'get_room_info', { resources: [term] });
       const expected = { choices: [{ term, hasMore, matches: codes.map((code) => ({ code })) }] };
       expect(facts).toMatchObject({ ...expected, items: [] });
       expect(lastExplanationFacts()).toMatchObject(expected);
+      const filtered = await info(user.client, 'get_room_info', {
+        attendees: 12,
+        tags: ['seminar-lookup'],
+      });
+      expect(filtered.facts).toMatchObject({
+        items: codes.map((code) => ({ code })),
+        choices: [],
+        hasMore,
+        ...(hasMore && { directoryFilters: { tagIds, minCapacity: 12 } }),
+      });
+      expect(lastExplanationFacts()).toMatchObject({ hasMore });
+      expect(lastExplanationFacts()).not.toHaveProperty('directoryFilters');
     }
   });
 
@@ -1126,6 +1252,72 @@ describe('looking up resource information and personal records', () => {
       items: [{ room: { id: exact } }],
     });
     expect((await lookup('hist-')).facts).toMatchObject({ total: 2 });
+  });
+
+  it('offers a name-contains search only for matching personal bookings and keeps the original filters', async () => {
+    const user = await signIn(t);
+    const other = await signIn(t);
+    await w.room({ code: 'HIST-AUD', name: '报告厅' });
+    const annex = await w.room({
+      code: 'HIST-AUD-2',
+      name: '第二报告厅',
+      nameEn: 'HIST-AUD Annex',
+    });
+    const day = '2026-12-08';
+    const { bookingIds } = await book(user.client, [
+      { roomId: annex, day, start: 480, end: 570 },
+      { roomId: annex, day: '2026-12-09', start: 480, end: 570 },
+    ]);
+    await book(other.client, [{ roomId: annex, day, start: 840, end: 930 }]);
+    const conditions = { from: day, to: day, status: ['pending'] };
+    const exact = await info(user.client, 'get_my_bookings', { ...conditions, resource: '报告厅' });
+    expect(exact.facts).toMatchObject({ items: [], total: 0, broaderName: '报告厅' });
+    expect(lastExplanationFacts()).toMatchObject({ broaderName: '报告厅' });
+    const broader = await user.client.post(`${API}/assistant`, {
+      message: '查看资源名称含报告厅的预约',
+      bookingInfo: { ...conditions, resourceNameContains: '报告厅' },
+    });
+    expect(broader.json()).toMatchObject({
+      kind: 'info',
+      facts: { total: 1, items: [{ id: bookingIds[0] }] },
+    });
+    for (const filter of [{ resource: 'HIST-AUD' }, { resource: '报告厅', status: ['approved'] }]) {
+      expect((await info(user.client, 'get_my_bookings', filter)).facts).not.toHaveProperty(
+        'broaderName',
+      );
+    }
+  });
+
+  it('explains exhausted notification pages and ordinals outside the most recent list', async () => {
+    const user = await signIn(t);
+    const shown = Array.from({ length: 4 }, () => ({ id: crypto.randomUUID() }));
+    const ask = async (tool: string, args: Record<string, unknown>, history: AssistantTurn[]) => {
+      fake.replies.push(toolCall(args, tool));
+      const res = await user.client.post(`${API}/assistant`, { message: '继续', history });
+      return res.json<AssistantReply>();
+    };
+    for (const topic of ['notifications', 'bookings'] as const) {
+      const history: AssistantTurn[] = [{ role: 'info', query: { topic }, shown }];
+      expect(await ask(`get_my_${topic}`, { item: 5 }, history)).toMatchObject({
+        kind: 'clarify',
+        detail: { reason: 'itemOutOfRange', count: 4 },
+      });
+      expect(await ask(`get_my_${topic}`, { item: 7 }, history)).toMatchObject({
+        detail: { reason: 'itemOutOfRange', count: 4 },
+      });
+    }
+    expect(
+      await ask('get_my_notifications', { older: 'true' }, [
+        { role: 'info', query: { topic: 'notifications' }, shown },
+      ]),
+    ).toMatchObject({
+      kind: 'clarify',
+      detail: { reason: 'endOfNotifications' },
+    });
+    expect(await ask('get_my_notifications', { older: true }, [])).toEqual({
+      kind: 'clarify',
+      message: null,
+    });
   });
 
   function personalTurn({
@@ -1276,7 +1468,7 @@ describe('looking up resource information and personal records', () => {
           resource: '星图教室',
           highestRated: true,
         }),
-        pickCall({ options: [2, 1] }),
+        pickCall({ options: [2, 1], message: '第一项是星图教室乙。' }),
       );
       const preferred = await user.client.post(`${API}/assistant`, {
         message: '可约的星图教室评分优先',
@@ -1284,6 +1476,7 @@ describe('looking up resource information and personal records', () => {
       expect(preferred.json()).toMatchObject({
         kind: 'results',
         options: [{ room: { id: top } }, { room: { id: tie } }],
+        message: null,
       });
     } finally {
       const ids = inserted.map((room) => room.id);
@@ -1301,13 +1494,14 @@ describe('looking up resource information and personal records', () => {
         resource: '星图教室',
         minRating: 4.5,
       }),
-      pickCall({ options: [3, 2, 1] }),
+      pickCall({ options: [1, 2, 3], message: '第一项是星图教室甲。' }),
     );
     const result = (
       await user.client.post(`${API}/assistant`, { message: '评分 4.5 以上的星图教室' })
     ).json<AssistantReply>();
     if (result.kind !== 'results') throw new Error('expected times');
     expect(result.options).toHaveLength(3);
+    expect(result.message).toBe('第一项是星图教室甲。');
     expect(result.options[0]).toMatchObject({
       room: { id: top, rating: detail.rating },
       start: 570,
@@ -1412,7 +1606,13 @@ describe('looking up resource information and personal records', () => {
       { role: 'info', query: mine.query, shown: [{ id: b.bookingIds[0]!, room: 'INFO-A' }] },
     ];
     await decide(manager.client, 'revoke', b.bookingIds, 'private-decision-note');
-    const fresh = await info(user.client, 'get_my_bookings', { item: 1 }, history);
+    const fresh = await info(
+      user.client,
+      'get_my_bookings',
+      { status: ['approved'], resource: 'INFO-A', item: 1 },
+      history,
+    );
+    expect(fresh.query).toEqual({ topic: 'bookings', item: 1 });
     expect(fresh.facts).toMatchObject({
       items: [{ status: 'revoked', outcome: { note: 'private-decision-note' } }],
     });
@@ -1426,6 +1626,16 @@ describe('looking up resource information and personal records', () => {
     if (applicantNews.facts.topic !== 'notifications') throw new Error('expected notifications');
     const revoked = applicantNews.facts.items.find((n) => n.type === 'booking_revoked')!;
     expect(revoked.payload.note).toBe('private-decision-note');
+    const read = await user.client.post(`${API}/notifications/read`, { ids: [revoked.id] });
+    expect(read.statusCode, read.body).toBe(200);
+    const item = applicantNews.facts.items.indexOf(revoked) + 1;
+    const readDetail = await info(user.client, 'get_my_notifications', { unread: true, item }, [
+      personalTurn(applicantNews),
+    ]);
+    expect(readDetail.query).toEqual({ topic: 'notifications', item });
+    expect(readDetail.facts).toMatchObject({
+      items: [{ id: revoked.id, readAt: new Date(NOW).toISOString() }],
+    });
     const managersNews = await info(manager.client, 'get_my_notifications', { item: 1 }, [
       { role: 'info', query: applicantNews.query, shown: [{ id: revoked.id }] },
     ]);
@@ -1447,6 +1657,11 @@ describe('looking up resource information and personal records', () => {
       restrictedUntil: null,
       restrictions: [],
     });
+    expect(lastExplanationFacts()).toMatchObject({
+      allTime: { noShows: 0, voidedNoShows: 0, restrictions: 0 },
+      moreRestrictions: false,
+      moreStrikes: false,
+    });
     const sent = JSON.stringify(fake.requests);
     for (const sensitive of [
       phone,
@@ -1460,6 +1675,51 @@ describe('looking up resource information and personal records', () => {
       revoked.id,
     ]) {
       expect(sent).not.toContain(sensitive);
+    }
+  });
+
+  it('counts all attendance history before truncating the site and model lists', async () => {
+    const user = await signIn(t);
+    const roomId = await w.room({ rules: { approvalMode: 'auto' }, checkin: { mode: 'app' } });
+    const days = Array.from({ length: 17 }, (_, i) => addDays('2026-12-08', i)).filter(
+      (day) => weekday(day) <= 5,
+    );
+    // Submit each period separately so adjacent periods remain distinct bookings.
+    for (const { start, end } of SLOTS) {
+      await book(
+        user.client,
+        days.map((day) => ({ roomId, day, start, end })),
+      );
+    }
+    try {
+      await t.tdb.setClock('2026-12-25T01:00:00Z');
+      await t.ctx.db.query(sql`
+        with marked as (
+          update bookings set attendance = case when day = '2026-12-08' then 'excused' else 'no_show' end
+          where user_id = ${user.userId} returning id, user_id, checkin_closes_at, attendance)
+        insert into no_show_strikes (id, booking_id, user_id, occurred_at, voided)
+        select gen_random_uuid(), id, user_id, checkin_closes_at, attendance = 'excused' from marked`);
+      // The oldest restriction is the only one still active, beyond the site's recent 50.
+      await t.ctx.db.query(sql`
+        insert into booking_restrictions (id, user_id, source, starts_at, ends_at, created_at)
+        select gen_random_uuid(), ${user.userId}, 'manual', app_now() - n * interval '1 day',
+               case when n = 52 then app_now() + interval '1 day' else app_now() - interval '1 hour' end,
+               app_now() - n * interval '1 day' from generate_series(1, 52) n`);
+      const { facts } = await info(user.client, 'get_my_attendance', {});
+      if (facts.topic !== 'attendance') throw new Error('expected attendance');
+      expect(facts.restrictions).toHaveLength(50);
+      expect(facts.strikes).toHaveLength(50);
+      expect(lastExplanationFacts()).toMatchObject({
+        allTime: { restrictions: 52, noShows: 48, voidedNoShows: 4 },
+        cardCounts: { restrictions: 50, strikes: 50 },
+        moreRestrictions: true,
+        moreStrikes: true,
+        restrictedUntil: '2026-12-26 09:00',
+      });
+      expect(lastExplanationFacts()).toHaveProperty('restrictions.length', 6);
+      expect(lastExplanationFacts()).toHaveProperty('strikes.length', 6);
+    } finally {
+      await t.tdb.setClock(NOW);
     }
   });
 

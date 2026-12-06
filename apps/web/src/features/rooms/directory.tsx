@@ -1,5 +1,6 @@
 import { addDays, clock, isValidDay, mondayOf, parseClock } from '@rooms/shared';
 import {
+  MAX_ROOM_SEARCH_LENGTH,
   ROOM_LIST_SORTS,
   type CatalogResponse,
   type RoomListQuery,
@@ -26,6 +27,8 @@ const PAGE_SIZE = 24;
 
 type Param =
   | 'q'
+  | 'matchResource'
+  | 'minRating'
   | 'campus'
   | 'building'
   | 'department'
@@ -104,7 +107,11 @@ function Directory({ catalog }: { catalog: CatalogResponse }) {
     .filter((id) => catalog.tags.some((x) => x.id === id));
   const seats = Number(params.get('seats') ?? '');
   const minCapacity = Number.isInteger(seats) && seats > 0 ? Math.min(seats, 100_000) : undefined;
-  const q = (params.get('q') ?? '').trim().slice(0, 100);
+  const matchResource = (params.get('matchResource') ?? '').trim().slice(0, MAX_ROOM_SEARCH_LENGTH);
+  const searchParam = matchResource || (params.get('q') ?? '');
+  const q = searchParam.trim().slice(0, MAX_ROOM_SEARCH_LENGTH);
+  const score = Number(params.get('minRating'));
+  const minRating = score >= 1 && score <= 5 ? score : undefined;
   const requestedSort = params.get('sort');
   const sort = ROOM_LIST_SORTS.find((value) => value === requestedSort) ?? 'default';
   const page = Math.max(1, Math.min(10_000, Number.parseInt(params.get('page') ?? '1', 10) || 1));
@@ -124,7 +131,7 @@ function Directory({ catalog }: { catalog: CatalogResponse }) {
     setParams(next, { replace: true });
   };
   // Typed fields are edited here and reach the address after a pause (see useDraft).
-  const search = useSearchText(params.get('q') ?? '', (text) => update({ q: text || null }));
+  const search = useSearchText(searchParam, (text) => update({ q: text, matchResource: null }));
   const seatsField = useDraft(params.get('seats') ?? '', (v) => update({ seats: v || null }));
   const dayField = useDraft(day, (v) => update({ day: v || null }));
   const startField = useDraft(start, (v) => update({ start: v || null }));
@@ -136,7 +143,8 @@ function Directory({ catalog }: { catalog: CatalogResponse }) {
     pageSize: PAGE_SIZE,
     ...(sort !== 'default' ? { sort } : {}),
     ...(sort === 'nameAsc' || sort === 'nameDesc' ? { sortLocale: format.locale } : {}),
-    ...(q ? { q } : {}),
+    ...(matchResource ? { matchResource } : q ? { q } : {}),
+    ...(minRating !== undefined ? { minRating } : {}),
     ...(campusId ? { campusId } : {}),
     ...(buildingId ? { buildingId } : {}),
     ...(departmentId ? { departmentId } : {}),
@@ -147,7 +155,14 @@ function Directory({ catalog }: { catalog: CatalogResponse }) {
   const rooms = useRooms(query);
 
   const filtered = Boolean(
-    q || campusId || buildingId || departmentId || tagIds.length || minCapacity || span,
+    q ||
+    campusId ||
+    buildingId ||
+    departmentId ||
+    tagIds.length ||
+    minCapacity ||
+    minRating ||
+    span,
   );
   const clearAll = () => {
     for (const field of [search, seatsField, dayField, startField, endField]) field.reset();
@@ -188,7 +203,7 @@ function Directory({ catalog }: { catalog: CatalogResponse }) {
                   {...control}
                   type="search"
                   value={search.text}
-                  maxLength={100}
+                  maxLength={MAX_ROOM_SEARCH_LENGTH}
                   placeholder={t('rooms.directory.searchPlaceholder')}
                   className="pl-9"
                   onChange={(e) => search.onChange(e.target.value)}
@@ -349,6 +364,16 @@ function Directory({ catalog }: { catalog: CatalogResponse }) {
           <p className="text-sm text-muted" aria-live="polite">
             {rooms.data ? t('rooms.directory.results', { count: rooms.data.total }) : null}
           </p>
+          {minRating !== undefined && (
+            <Button
+              size="sm"
+              variant="quiet"
+              icon={<X className="size-4" aria-hidden />}
+              onClick={() => update({ minRating: null })}
+            >
+              {t('rooms.directory.minRating', { score: minRating })}
+            </Button>
+          )}
           {filtered ? (
             <Button
               size="sm"

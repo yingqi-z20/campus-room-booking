@@ -31,6 +31,19 @@ export const TIMEOUT_MS = 30_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 
 const numericArgs = new Set(['attendees', 'duration', 'minRating', 'days', 'item', 'page']);
+const booleanArgs = new Set(['highestRated', 'unread', 'older']);
+const optionalTextArgs = new Set([
+  'campus',
+  'building',
+  'department',
+  'from',
+  'to',
+  'when',
+  'earliest',
+  'latest',
+  'resource',
+  'resourceNameContains',
+]);
 const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 
 function modelNumber(value: unknown): unknown {
@@ -38,12 +51,17 @@ function modelNumber(value: unknown): unknown {
   return Number(value);
 }
 
-/** Some compatible providers quote numbers and fill unused tool parameters with null. */
+/** Tolerate quoted scalars and placeholders only at the provider boundary. */
 function normalizeToolArgs(name: string, args: unknown): unknown {
   if (typeof args !== 'object' || args === null || Array.isArray(args)) return args;
   const fields = { ...(args as Record<string, unknown>) };
   for (const [key, value] of Object.entries(fields)) {
-    if (value === null && !(name === 'find_rooms' && key === 'resource')) delete fields[key];
+    const trimmed = typeof value === 'string' ? value.trim() : undefined;
+    if (value === null || (trimmed === '' && optionalTextArgs.has(key))) {
+      if (name === 'find_rooms' && key === 'resource') fields[key] = null;
+      else delete fields[key];
+    } else if (booleanArgs.has(key) && (trimmed === 'true' || trimmed === 'false'))
+      fields[key] = trimmed === 'true';
     else if (numericArgs.has(key)) fields[key] = modelNumber(value);
     else if (name === 'show_options' && key === 'options' && Array.isArray(value)) {
       fields[key] = value.map(modelNumber);

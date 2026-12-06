@@ -616,12 +616,18 @@ export async function attendanceRecord(
   if (viewerId !== userId) requireSchoolAdmin(await loadAccess(q, viewerId));
   const settings = await loadSettings(q);
   const policy = settings.noShow;
-  const [user, counting, restrictions, strikes] = await Promise.all([
-    q.one<{ id: string }>(sql`select id from users where id = ${userId}`),
-    q.one<{ n: number }>(sql`
-      select count(*)::int as n from no_show_strikes
-      where user_id = ${userId} and not voided and restriction_id is null
-        and occurred_at > app_now() - make_interval(days => ${policy.windowDays})`),
+  const [user, counts, restrictions, strikes] = await Promise.all([
+    q.one<{ restricted_until: Date | null }>(sql`
+      select (select max(ends_at) from booking_restrictions
+              where user_id = u.id and lifted_at is null and starts_at <= app_now()
+                and ends_at > app_now()) as restricted_until
+      from users u where u.id = ${userId}`),
+    q.one<{ counting: number; no_shows: number; voided: number }>(sql`
+      select count(*) filter (where not voided and restriction_id is null
+               and occurred_at > app_now() - make_interval(days => ${policy.windowDays})) as counting,
+             count(*) filter (where not voided) as no_shows,
+             count(*) filter (where voided) as voided
+      from no_show_strikes where user_id = ${userId}`),
     q.query<RestrictionRow>(sql`
       ${RESTRICTION_SELECT} where r.user_id = ${userId}
       order by r.created_at desc, r.id desc limit 50`),
@@ -644,15 +650,15 @@ export async function attendanceRecord(
       where s.user_id = ${userId} order by s.occurred_at desc, s.id desc limit 50`),
   ]);
   if (!user) throw new AppError('NOT_FOUND');
-  const active = restrictions.filter((r) => r.active);
-  const until = active.reduce<Date | null>(
-    (max, r) => (max === null || r.ends_at > max ? r.ends_at : max),
-    null,
-  );
   return {
     policy,
-    restrictedUntil: until?.toISOString() ?? null,
-    counting: counting?.n ?? 0,
+    restrictedUntil: user.restricted_until?.toISOString() ?? null,
+    counting: counts?.counting ?? 0,
+    allTime: {
+      restrictions: restrictions[0]?.total ?? 0,
+      noShows: counts?.no_shows ?? 0,
+      voidedNoShows: counts?.voided ?? 0,
+    },
     restrictions: restrictions.map(toRestriction),
     strikes: strikes.map((s) => ({
       bookingId: s.booking_id,

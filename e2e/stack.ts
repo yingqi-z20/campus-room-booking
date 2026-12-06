@@ -166,6 +166,7 @@ function fakeModel(): void {
       const microscope = /显微镜|microscope/i.test(request);
       const roomCode = /\b[A-Z]+-[A-Z0-9]+\b/.exec(request)?.[0];
       const dayInRequest = /\d{4}-\d{2}-\d{2}/.exec(request)?.[0];
+      const bookingName = /的“([^”]+)”预约/.exec(text)?.[1];
       const previous = body.messages.findLast(
         (m) => m.role === 'tool' && m.content.startsWith('{"shown":'),
       );
@@ -210,9 +211,27 @@ function fakeModel(): void {
             },
           ],
         };
+      } else if (text === '列出编号含短横线且评分至少为 1 分的资源') {
+        message = lookup('get_room_info', { resources: ['-'], minRating: 1, sections: ['rating'] });
+      } else if (text === '图书馆里有哪些能坐 8 人的资源？') {
+        message = lookup('get_room_info', { building: '图书馆', attendees: 8 });
+      } else if (bookingName) {
+        message = lookup('get_my_bookings', {
+          from: dayInRequest,
+          to: dayInRequest,
+          resource: bookingName,
+        });
+      } else if (text === '第七条预约' || text === '第一条预约') {
+        message = lookup('get_my_bookings', { item: text === '第七条预约' ? 7 : 1 });
       } else if (/我.*签到/.test(text)) {
         const day = dayInRequest ?? (today && addDays(today, 1));
         message = lookup('get_my_bookings', { from: day, to: day, resource });
+      } else if (text.startsWith('列出主校区')) {
+        message = lookup('get_room_info', {
+          campus: 'main',
+          attendees: Number(/(\d+) 人/.exec(text)?.[1]),
+          resources: text.includes('Strasse') ? ['Strasse'] : [],
+        });
       } else if (text.includes('同名研讨间') && text.includes('排期')) {
         message = lookup('get_room_info', {
           resources: ['同名研讨间', ...(roomCode ? [roomCode] : [])],

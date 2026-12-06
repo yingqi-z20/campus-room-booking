@@ -18,7 +18,7 @@ import { AppError } from '../../lib/errors.ts';
 import { roomPredicate } from '../access/access.ts';
 import { roomRatingJoin, type PublicRatingRow } from '../reviews/visible.ts';
 import { loadScheduleBook } from '../schedule/book.ts';
-import { keyedRoomCodes, roomCodeKey } from './codes.ts';
+import { keyedRoomCodes, matchingRoomIds, roomCodeKey } from './codes.ts';
 
 export interface RoomRow extends PublicRatingRow {
   id: string;
@@ -216,15 +216,14 @@ async function directoryPage(
     nameAsc: sql`${name} asc, ${CATALOG_ORDER}`,
     nameDesc: sql`${name} desc, ${CATALOG_ORDER}`,
   }[sort];
-  const ratings = sort === 'ratingDesc' ? roomRatingJoin : sql``;
+  const ratings = sort === 'ratingDesc' || query.minRating !== undefined ? roomRatingJoin : sql``;
+  const from = sql`${ROOM_LOCATIONS} ${ratings} where ${filter}`;
   const rows = await q.query<{ id: string; total: number }>(sql`
-    select r.id, count(*) over () as total ${ROOM_LOCATIONS} ${ratings}
-    where ${filter} order by ${order} limit ${pageSize} offset ${offset}`);
+    select r.id, count(*) over () as total ${from}
+    order by ${order} limit ${pageSize} offset ${offset}`);
   let total = rows[0]?.total ?? 0;
   if (rows.length === 0 && offset > 0) {
-    const count = await q.one<{ total: number }>(
-      sql`select count(*) as total ${ROOM_LOCATIONS} where ${filter}`,
-    );
+    const count = await q.one<{ total: number }>(sql`select count(*) as total ${from}`);
     total = count?.total ?? 0;
   }
   return { pageIds: rows.map((r) => r.id), total };
@@ -276,13 +275,15 @@ export async function listRooms(
   viewerId: string,
   query: ListQuery,
 ): Promise<{ items: RoomSummary[]; total: number; page: number; pageSize: number }> {
-  const where = [
+  const scope =
     query.scope === 'bookable'
       ? sql`r.enabled`
-      : roomPredicate(viewerId, query.scope === 'managed' ? 'manage' : 'edit'),
-  ];
+      : roomPredicate(viewerId, query.scope === 'managed' ? 'manage' : 'edit');
+  const where = [scope];
   if (query.enabled !== undefined) where.push(sql`r.enabled = ${query.enabled}`);
-  if (query.q) {
+  if (query.matchResource) {
+    where.push(sql`r.id in (${matchingRoomIds(query.matchResource, scope)})`);
+  } else if (query.q) {
     where.push(
       sql`(r.code || ' ' || r.name || ' ' || coalesce(r.name_en, '')) ilike ${likePattern(query.q)}`,
     );
@@ -296,6 +297,7 @@ export async function listRooms(
   if (query.buildingId) where.push(sql`r.building_id = ${query.buildingId}`);
   if (query.departmentId) where.push(sql`r.department_id = ${query.departmentId}`);
   if (query.minCapacity !== undefined) where.push(sql`r.capacity >= ${query.minCapacity}`);
+  if (query.minRating !== undefined) where.push(sql`rating.rating_avg >= ${query.minRating}`);
   if (query.tagIds?.length) where.push(hasAllTags(query.tagIds));
   const span =
     query.day !== undefined && query.start !== undefined && query.end !== undefined

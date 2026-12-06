@@ -1,5 +1,5 @@
 import { mondayOf } from '@rooms/shared';
-import { AssistantInfoReply } from '@rooms/shared/contracts';
+import { AssistantClarifyReply, AssistantInfoReply } from '@rooms/shared/contracts';
 import type {
   AssistantOption,
   AssistantQuery,
@@ -65,6 +65,16 @@ function resultHeading(t: ReturnType<typeof useI18n>['t'], reply: SearchResult):
   return t(reply.unconfirmed ? 'assistant.unconfirmed' : 'assistant.noResults');
 }
 
+function clarifyMessage(t: ReturnType<typeof useI18n>['t'], reply: AssistantClarifyReply): string {
+  if (reply.message) return reply.message;
+  if (reply.detail?.reason === 'endOfNotifications') return t('assistant.endOfNotifications');
+  if (reply.detail?.reason === 'itemOutOfRange') {
+    const { count } = reply.detail;
+    return count ? t('assistant.itemOutOfRange', { count }) : t('assistant.emptyPreviousList');
+  }
+  return t('assistant.clarifyFallback');
+}
+
 const STORAGE_KEY = 'rooms.assistant.v1';
 /** Turns kept on screen and in this tab; the server reads only the last few. */
 const MAX_TURNS = 20;
@@ -77,7 +87,7 @@ const nextId = () => ++lastId;
 const isReply = (value: unknown): value is AssistantReply => {
   if (typeof value !== 'object' || value === null) return false;
   const r = value as { kind?: unknown; message?: unknown; query?: unknown; options?: unknown };
-  if (r.kind === 'clarify') return r.message === null || typeof r.message === 'string';
+  if (r.kind === 'clarify') return AssistantClarifyReply.safeParse(value).success;
   if (r.kind === 'info') return AssistantInfoReply.safeParse(value).success;
   return (
     r.kind === 'results' &&
@@ -139,9 +149,8 @@ function historyOf(
   return conversationHistory(
     turns.map((turn) => {
       if (turn.role === 'user') return { role: 'user', content: turn.text };
-      const fallback = t(
-        turn.reply.kind === 'clarify' ? 'assistant.clarifyFallback' : 'assistant.unconfirmed',
-      );
+      const fallback =
+        turn.reply.kind === 'clarify' ? clarifyMessage(t, turn.reply) : t('assistant.unconfirmed');
       return historyTurn(turn.reply, fallback);
     }),
   );
@@ -188,26 +197,25 @@ function Assistant() {
   }, [turns, pending]);
 
   const send = async (
-    raw: string,
-    roomInfo?: AssistantRequest['roomInfo'],
+    presetMessage?: string,
+    lookup?: Pick<AssistantRequest, 'roomInfo' | 'bookingInfo'>,
     context: readonly Turn[] = turns,
   ) => {
-    const message = raw.trim().slice(0, MAX_MESSAGE);
+    const message = (presetMessage ?? text).trim().slice(0, MAX_MESSAGE);
     if (!message || ask.isPending) return;
-    const fallback = t('assistant.clarifyFallback');
     setError(null);
     setPending(message);
-    setText('');
+    if (presetMessage === undefined) setText('');
     setAnnouncement(t('assistant.thinking'));
     scrollTo.current = PENDING_ID;
     try {
-      const reply = await ask.mutateAsync({ message, roomInfo, ...historyOf(context, t) });
+      const reply = await ask.mutateAsync({ message, ...lookup, ...historyOf(context, t) });
       const question: Turn = { id: nextId(), role: 'user', text: message };
       const answer: Turn = { id: nextId(), role: 'assistant', reply };
       setTurns((prev) => [...prev, question, answer].slice(-MAX_TURNS));
       setAnnouncement(
         reply.kind === 'clarify'
-          ? (reply.message ?? fallback)
+          ? clarifyMessage(t, reply)
           : [
               reply.message,
               reply.kind === 'info'
@@ -219,8 +227,7 @@ function Assistant() {
       );
       scrollTo.current = `turn-${question.id}`;
     } catch (err) {
-      // Nothing typed is lost: the words go back into the box.
-      setText((current) => (current.trim() ? current : message));
+      if (presetMessage === undefined) setText((current) => current || text);
       setError(t('assistant.failed', { message: errorMessage(err) }));
       setAnnouncement('');
     } finally {
@@ -267,22 +274,17 @@ function Assistant() {
             return (
               <Answer key={turn.id}>
                 {reply.kind === 'clarify' ? (
-                  <Bubble>{reply.message ?? t('assistant.clarifyFallback')}</Bubble>
+                  <Bubble>{clarifyMessage(t, reply)}</Bubble>
                 ) : reply.kind === 'info' ? (
                   <div className="flex flex-col gap-3">
                     {reply.message && <Bubble>{reply.message}</Bubble>}
                     <InfoCards
                       facts={reply.facts}
+                      query={reply.query}
                       busy={ask.isPending}
-                      onChoose={(term, code) => {
-                        if (reply.query.topic !== 'rooms') return;
-                        const resources = reply.query.resources.map((r) => (r === term ? code : r));
-                        void send(
-                          t('assistant.info.choose', { code }),
-                          { ...reply.query, resources },
-                          turns.slice(0, index + 1),
-                        );
-                      }}
+                      onLookup={(message, lookup) =>
+                        void send(message, lookup, turns.slice(0, index + 1))
+                      }
                     />
                   </div>
                 ) : (
@@ -312,7 +314,7 @@ function Assistant() {
       <Composer
         text={text}
         onText={setText}
-        onSend={() => void send(text)}
+        onSend={() => void send()}
         busy={ask.isPending}
         error={error}
         inputRef={inputRef}
