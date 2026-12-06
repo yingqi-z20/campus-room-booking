@@ -2,6 +2,8 @@ import { clock, zonedClock, type CsvValue, type Locale } from '@rooms/shared';
 import {
   AdminBookingsExportQuery,
   StatsExportQuery,
+  StatsOverview,
+  StatsOverviewQuery,
   StatsQuery,
   StatsResponse,
 } from '@rooms/shared/contracts';
@@ -12,7 +14,7 @@ import { sendCsv } from '../../http/csv.ts';
 import { fileDownload } from '../../http/openapi.ts';
 import { requireAuth } from '../../http/request.ts';
 import { adminBookingsForExport } from '../bookings/queries.ts';
-import { roomStats, statsCsvRows } from './service.ts';
+import { roomStats, statsCsvRows, statsOverview } from './service.ts';
 
 const BOOKING_HEADER: Record<Locale, string[]> = {
   'zh-CN': [
@@ -65,6 +67,11 @@ export function statsRoutes(ctx: AppContext): FastifyPluginAsyncZod {
       '/admin/stats',
       { schema: { querystring: StatsQuery, response: { 200: StatsResponse } } },
       async (req) => roomStats(ctx.db, requireAuth(req).user.id, req.query),
+    );
+    app.get(
+      '/admin/stats/overview',
+      { schema: { querystring: StatsOverviewQuery, response: { 200: StatsOverview } } },
+      async (req) => statsOverview(ctx.db, requireAuth(req).user.id, req.query),
     );
     app.get(
       '/admin/stats.csv',

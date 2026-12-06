@@ -1,5 +1,26 @@
-import { eachDay, overlaps, type CsvValue } from '@rooms/shared';
-import type { RoomStats, StatsFilter, UsageFigures } from '@rooms/shared/contracts';
+import {
+  addDays,
+  diffDays,
+  eachDay,
+  mondayOf,
+  overlaps,
+  weekday,
+  type CsvValue,
+} from '@rooms/shared';
+import {
+  defaultOrder,
+  STATS_DAILY_DAYS,
+  type ApplicantDepartment,
+  type GroupStats,
+  type HourCell,
+  type NamedRef,
+  type RoomStats,
+  type SortOrder,
+  type StatsFilter,
+  type StatsOverview,
+  type StatsSort,
+  type UsageFigures,
+} from '@rooms/shared/contracts';
 import type { SQL } from 'drizzle-orm';
 import type { z } from 'zod';
 import { sql, type Queryable } from '../../db/client.ts';
@@ -39,6 +60,15 @@ interface Counts {
   ratings: number;
 }
 
+/** The raw figures of one room: its counts, opening hours and approved time (minutes). */
+interface Part {
+  counts: Counts | undefined;
+  open: number;
+  used: number;
+}
+
+const NO_PART: Part = { counts: undefined, open: 0, used: 0 };
+
 const CHUNK = 500;
 
 function roomWhere(viewerId: string, f: Filter): SQL {
@@ -56,14 +86,91 @@ const ROOM_SELECT = sql`
   from rooms r join departments d on d.id = r.department_id`;
 const ROOM_ORDER = sql`order by d.sort, d.code, r.code, r.id`;
 
-/** Raw per-room figures for `rooms` over the range (one pass over bookings). */
+/** A day, or a campus week cut to the period. */
+interface Bucket {
+  from: string;
+  to: string;
+}
+
+/**
+ * How the overview charts the period: day by day up to `STATS_DAILY_DAYS` days, else by
+ * campus week (Monday to Sunday), the first and last week cut to the period.
+ */
+export function trendBuckets(
+  from: string,
+  to: string,
+): { interval: 'day' | 'week'; buckets: Bucket[] } {
+  if (diffDays(from, to) < STATS_DAILY_DAYS) {
+    return { interval: 'day', buckets: eachDay(from, to).map((day) => ({ from: day, to: day })) };
+  }
+  const buckets: Bucket[] = [];
+  for (let start = from; start <= to;) {
+    const sunday = addDays(mondayOf(start), 6);
+    const end = sunday < to ? sunday : to;
+    buckets.push({ from: start, to: end });
+    start = addDays(end, 1);
+  }
+  return { interval: 'week', buckets };
+}
+
+/**
+ * Where the overview adds up opening hours and approved time while `figures` goes through
+ * them: by trend bucket, and by weekday and hour of the day. Everything is indexed by the
+ * position of a day in the period, so the loop over rooms and days looks nothing up by key.
+ */
+interface Spread {
+  dates: readonly string[];
+  /** The trend bucket of each day. */
+  bucket: Uint16Array;
+  /** The first hour cell of each day's weekday: (weekday − 1) × 24. */
+  hourBase: Uint8Array;
+  /** Minutes by trend bucket (5,000 rooms over a year exceed 32 bits). */
+  open: Float64Array;
+  used: Float64Array;
+  /** Minutes by weekday and hour: 7 × 24 cells, Monday 00:00 first. */
+  cellOpen: Float64Array;
+  cellUsed: Float64Array;
+}
+
+function newSpread(dates: readonly string[], buckets: readonly Bucket[]): Spread {
+  const bucket = new Uint16Array(dates.length);
+  const hourBase = new Uint8Array(dates.length);
+  for (let i = 0, b = 0; i < dates.length; i++) {
+    const day = dates[i] as string;
+    while (b < buckets.length - 1 && day > (buckets[b]?.to ?? day)) b++;
+    bucket[i] = b;
+    hourBase[i] = (weekday(day) - 1) * 24;
+  }
+  return {
+    dates,
+    bucket,
+    hourBase,
+    open: new Float64Array(buckets.length),
+    used: new Float64Array(buckets.length),
+    cellOpen: new Float64Array(7 * 24),
+    cellUsed: new Float64Array(7 * 24),
+  };
+}
+
+/** Adds the minutes of [start, end) to the hour cells of a day, `base` being its first. */
+function addHours(cells: Float64Array, base: number, start: number, end: number): void {
+  for (let h = Math.floor(start / 60); h * 60 < end; h++) {
+    const i = base + h;
+    cells[i] = (cells[i] ?? 0) + Math.min(end, h * 60 + 60) - Math.max(start, h * 60);
+  }
+}
+
+/**
+ * Raw figures of the rooms `ids` over the range (one pass over their bookings); with
+ * `spread`, also adds their opening hours and approved time to it.
+ */
 async function figures(
   q: Queryable,
-  rooms: readonly RoomRow[],
+  ids: readonly string[],
   f: Filter,
-): Promise<Map<string, { counts: Counts | undefined; open: number; used: number }>> {
-  const ids = rooms.map((r) => r.id);
-  const out = new Map<string, { counts: Counts | undefined; open: number; used: number }>();
+  spread?: Spread,
+): Promise<Map<string, Part>> {
+  const out = new Map<string, Part>();
   if (ids.length === 0) return out;
   const days = sql.join(dayRange(f.from, f.to), sql` and `);
   const [counts, approved, book] = await Promise.all([
@@ -109,19 +216,34 @@ async function figures(
     if (list) list.push({ start: b.start_min, end: b.end_min });
     else days.set(b.day, [{ start: b.start_min, end: b.end_min }]);
   }
-  const dates = eachDay(f.from, f.to);
+  const dates = spread?.dates ?? eachDay(f.from, f.to);
   const countsOf = new Map(counts.map((c) => [c.room_id, c]));
   for (const id of ids) {
     const takenOn = takenByRoom.get(id);
     let open = 0;
     let used = 0;
-    for (const day of dates) {
+    for (let i = 0; i < dates.length; i++) {
+      const day = dates[i] as string;
       const taken = takenOn?.get(day);
+      const bucket = spread?.bucket[i] ?? 0;
+      const base = spread?.hourBase[i] ?? 0;
+      // Slots never overlap one another, nor do approved bookings: nothing counts twice.
       for (const s of book.slots(id, day)) {
         open += s.end - s.start;
+        if (spread) {
+          spread.open[bucket] = (spread.open[bucket] ?? 0) + s.end - s.start;
+          addHours(spread.cellOpen, base, s.start, s.end);
+        }
         if (!taken) continue;
         for (const b of taken) {
-          if (overlaps(s, b)) used += Math.min(s.end, b.end) - Math.max(s.start, b.start);
+          if (!overlaps(s, b)) continue;
+          const start = Math.max(s.start, b.start);
+          const end = Math.min(s.end, b.end);
+          used += end - start;
+          if (spread) {
+            spread.used[bucket] = (spread.used[bucket] ?? 0) + end - start;
+            addHours(spread.cellUsed, base, start, end);
+          }
         }
       }
     }
@@ -130,15 +252,30 @@ async function figures(
   return out;
 }
 
+/** `figures` of every room in `ids`, in chunks of `CHUNK` rooms to bound memory. */
+async function partsOf(
+  q: Queryable,
+  ids: readonly string[],
+  f: Filter,
+  spread?: Spread,
+): Promise<Map<string, Part>> {
+  const out = new Map<string, Part>();
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    for (const [id, part] of await figures(q, ids.slice(i, i + CHUNK), f, spread)) {
+      out.set(id, part);
+    }
+  }
+  return out;
+}
+
 const round = (n: number, digits: number) => Math.round(n * 10 ** digits) / 10 ** digits;
 
-function toFigures(
-  parts: readonly { counts: Counts | undefined; open: number; used: number }[],
-): UsageFigures {
+function toFigures(parts: Iterable<Part>): UsageFigures {
+  const list = [...parts];
   const sum = (pick: (c: Counts) => number | null) =>
-    parts.reduce((a, p) => a + (p.counts ? (pick(p.counts) ?? 0) : 0), 0);
-  const open = parts.reduce((a, p) => a + p.open, 0);
-  const used = parts.reduce((a, p) => a + p.used, 0);
+    list.reduce((a, p) => a + (p.counts ? (pick(p.counts) ?? 0) : 0), 0);
+  const open = list.reduce((a, p) => a + p.open, 0);
+  const used = list.reduce((a, p) => a + p.used, 0);
   const decisions = sum((c) => c.decisions);
   const waiting = sum((c) => c.waiting);
   const ratings = sum((c) => c.ratings);
@@ -169,10 +306,7 @@ function toFigures(
   };
 }
 
-function toRoomStats(
-  room: RoomRow,
-  part: { counts: Counts | undefined; open: number; used: number },
-): RoomStats {
+function toRoomStats(room: RoomRow, part: Part): RoomStats {
   return {
     room: {
       id: room.id,
@@ -186,39 +320,222 @@ function toRoomStats(
   };
 }
 
+/** The figure a list sorted by `sort` compares; null when a room has none. */
+const RANK: Record<Exclude<StatsSort, 'room'>, (s: UsageFigures) => number | null> = {
+  requests: (s) => s.bookings.total,
+  approved: (s) => s.bookings.approved,
+  utilization: (s) => s.utilization,
+  noShow: (s) => s.attendance.noShow,
+  decision: (s) => s.decisionHours,
+  rating: (s) => s.rating.average,
+};
+
+/**
+ * Rooms (given in catalog order) ordered by `sort`. Rooms without the figure come last either
+ * way, and rooms with equal figures stay in catalog order.
+ */
+function sortRooms(items: RoomStats[], sort: StatsSort, order: SortOrder): RoomStats[] {
+  if (sort === 'room') return order === 'asc' ? items : items.toReversed();
+  const rank = RANK[sort];
+  const sign = order === 'asc' ? 1 : -1;
+  return items.toSorted((a, b) => {
+    const x = rank(a);
+    const y = rank(b);
+    if (x === null || y === null) return (x === null ? 1 : 0) - (y === null ? 1 : 0);
+    return (x - y) * sign;
+  });
+}
+
 /** Usage statistics of the rooms the viewer manages: one page of rooms plus totals. */
 export async function roomStats(
   q: Queryable,
   viewerId: string,
-  query: Filter & { page: number; pageSize: number },
+  query: Filter & { page: number; pageSize: number; sort?: StatsSort; order?: SortOrder },
 ) {
   const all = await q.query<RoomRow>(
     sql`${ROOM_SELECT} where ${roomWhere(viewerId, query)} ${ROOM_ORDER}`,
   );
+  // Every room's figures: the totals cover them all, and sorting needs them.
+  const parts = await partsOf(
+    q,
+    all.map((r) => r.id),
+    query,
+  );
+  const sort = query.sort ?? 'room';
+  const items = sortRooms(
+    all.map((r) => toRoomStats(r, parts.get(r.id) ?? NO_PART)),
+    sort,
+    query.order ?? defaultOrder(sort),
+  );
   const start = (query.page - 1) * query.pageSize;
-  const pageRooms = all.slice(start, start + query.pageSize);
-  // Totals cover every matching room, computed in chunks to bound memory.
-  const parts: { counts: Counts | undefined; open: number; used: number }[] = [];
-  const pageParts = new Map<string, { counts: Counts | undefined; open: number; used: number }>();
-  const pageIds = new Set(pageRooms.map((r) => r.id));
-  for (let i = 0; i < all.length; i += CHUNK) {
-    const chunk = all.slice(i, i + CHUNK);
-    const map = await figures(q, chunk, query);
-    for (const [id, part] of map) {
-      parts.push(part);
-      if (pageIds.has(id)) pageParts.set(id, part);
-    }
-  }
   return {
-    items: pageRooms.map((r) =>
-      toRoomStats(r, pageParts.get(r.id) ?? { counts: undefined, open: 0, used: 0 }),
-    ),
+    items: items.slice(start, start + query.pageSize),
     total: all.length,
     page: query.page,
     pageSize: query.pageSize,
     from: query.from,
     to: query.to,
-    totals: toFigures(parts),
+    totals: toFigures(parts.values()),
+  };
+}
+
+/** Departments or buildings by id, in catalog order. */
+async function namedRefs(
+  q: Queryable,
+  table: 'departments' | 'buildings',
+  ids: Iterable<string>,
+): Promise<NamedRef[]> {
+  const list = [...new Set(ids)];
+  if (list.length === 0) return [];
+  const rows = await q.query<{ id: string; code: string; name: string; name_en: string | null }>(
+    sql`select id, code, name, name_en from ${sql.raw(table)}
+        where id = any(${sql.param(list)}::uuid[]) order by sort, code, id`,
+  );
+  return rows.map((r) => ({ id: r.id, code: r.code, name: r.name, nameEn: r.name_en }));
+}
+
+/** The figures of the rooms of each group (`refs` in the order wanted) that has any. */
+function groupsOf(
+  rooms: readonly { id: string; group: string }[],
+  parts: ReadonlyMap<string, Part>,
+  refs: readonly NamedRef[],
+): GroupStats[] {
+  const members = new Map<string, Part[]>();
+  for (const room of rooms) {
+    const part = parts.get(room.id) ?? NO_PART;
+    const list = members.get(room.group);
+    if (list) list.push(part);
+    else members.set(room.group, [part]);
+  }
+  return refs.flatMap((group) => {
+    const list = members.get(group.id);
+    return list ? [{ group, rooms: list.length, ...toFigures(list) }] : [];
+  });
+}
+
+/**
+ * Charts of the rooms the viewer manages: the totals, how they evolve over the period, by
+ * weekday and hour, by department and building, and who books them.
+ */
+export async function statsOverview(
+  q: Queryable,
+  viewerId: string,
+  f: Filter,
+): Promise<StatsOverview> {
+  const rooms = await q.query<{ id: string; department_id: string; building_id: string }>(
+    sql`select r.id, r.department_id, r.building_id from rooms r where ${roomWhere(viewerId, f)}`,
+  );
+  const ids = rooms.map((r) => r.id);
+  const dates = eachDay(f.from, f.to);
+  const { interval, buckets } = trendBuckets(f.from, f.to);
+  const spread = newSpread(dates, buckets);
+  const parts = await partsOf(q, ids, f, spread);
+
+  // Requests by day and by the applicant's department, once for all the rooms: the result
+  // is small whatever their number. Run after `figures`, so a request holds no more
+  // connections at a time than the room list does.
+  const days = sql.join(dayRange(f.from, f.to), sql` and `);
+  const requests =
+    ids.length === 0
+      ? []
+      : await q.query<{
+          day: string;
+          department_id: string | null;
+          requests: number;
+          approved: number;
+          booked: number;
+        }>(sql`
+          select b.day, u.department_id, count(*)::int as requests,
+                 count(*) filter (where b.status = 'approved')::int as approved,
+                 coalesce(sum(b.end_min - b.start_min) filter (where b.status = 'approved'), 0)::int
+                   as booked
+          from bookings b join users u on u.id = b.user_id
+          where b.room_id = any(${sql.param(ids)}::uuid[]) and ${days}
+          group by b.day, u.department_id`);
+  const dayIndex = new Map(dates.map((day, i) => [day, i]));
+  const counted = buckets.map(() => ({ requests: 0, approved: 0 }));
+  const applicants = new Map<
+    string | null,
+    { requests: number; approved: number; booked: number }
+  >();
+  for (const row of requests) {
+    const i = dayIndex.get(row.day);
+    const bucket = i === undefined ? undefined : counted[spread.bucket[i] ?? 0];
+    if (bucket) {
+      bucket.requests += row.requests;
+      bucket.approved += row.approved;
+    }
+    const a = applicants.get(row.department_id) ?? { requests: 0, approved: 0, booked: 0 };
+    a.requests += row.requests;
+    a.approved += row.approved;
+    a.booked += row.booked;
+    applicants.set(row.department_id, a);
+  }
+
+  const [departments, buildings] = await Promise.all([
+    namedRefs(q, 'departments', [
+      ...rooms.map((r) => r.department_id),
+      ...[...applicants.keys()].filter((id) => id !== null),
+    ]),
+    namedRefs(
+      q,
+      'buildings',
+      rooms.map((r) => r.building_id),
+    ),
+  ]);
+
+  const hours: HourCell[] = [];
+  for (let w = 0; w < 7; w++) {
+    for (let h = 0; h < 24; h++) {
+      const open = spread.cellOpen[w * 24 + h] ?? 0;
+      if (open === 0) continue;
+      hours.push({
+        weekday: w + 1,
+        hour: h,
+        openMinutes: Math.round(open),
+        approvedMinutes: Math.round(spread.cellUsed[w * 24 + h] ?? 0),
+      });
+    }
+  }
+
+  // Departments in catalog order, people without one last; then the most approved time first.
+  const byApplicantDepartment: ApplicantDepartment[] = [
+    ...departments.map((d) => [d, applicants.get(d.id)] as const),
+    [null, applicants.get(null)] as const,
+  ]
+    .flatMap(([department, a]) =>
+      a
+        ? [{ department, requests: a.requests, approved: a.approved, bookedMinutes: a.booked }]
+        : [],
+    )
+    .sort((a, b) => b.bookedMinutes - a.bookedMinutes || b.requests - a.requests);
+
+  return {
+    from: f.from,
+    to: f.to,
+    rooms: rooms.length,
+    totals: toFigures(parts.values()),
+    interval,
+    trend: buckets.map((b, i) => ({
+      from: b.from,
+      to: b.to,
+      openMinutes: Math.round(spread.open[i] ?? 0),
+      approvedMinutes: Math.round(spread.used[i] ?? 0),
+      requests: counted[i]?.requests ?? 0,
+      approved: counted[i]?.approved ?? 0,
+    })),
+    hours,
+    byDepartment: groupsOf(
+      rooms.map((r) => ({ id: r.id, group: r.department_id })),
+      parts,
+      departments,
+    ),
+    byBuilding: groupsOf(
+      rooms.map((r) => ({ id: r.id, group: r.building_id })),
+      parts,
+      buildings,
+    ),
+    byApplicantDepartment,
   };
 }
 
@@ -285,9 +602,13 @@ export async function statsCsvRows(
   const en = locale === 'en';
   for (let i = 0; i < rooms.length; i += CHUNK) {
     const chunk = rooms.slice(i, i + CHUNK);
-    const map = await figures(q, chunk, f);
+    const map = await figures(
+      q,
+      chunk.map((r) => r.id),
+      f,
+    );
     for (const room of chunk) {
-      const s = toRoomStats(room, map.get(room.id) ?? { counts: undefined, open: 0, used: 0 });
+      const s = toRoomStats(room, map.get(room.id) ?? NO_PART);
       rows.push([
         room.code,
         en ? (room.name_en ?? room.name) : room.name,

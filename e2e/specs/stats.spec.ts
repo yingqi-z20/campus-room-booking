@@ -1,0 +1,115 @@
+import type { Locator, Page } from '@playwright/test';
+import { expect, expectNoOverflow, snap, test } from '../support/test.ts';
+
+/** A card of the statistics page, by its heading. */
+const card = (page: Page, title: string) =>
+  page
+    .locator('section')
+    .filter({ has: page.getByRole('heading', { level: 2, name: title, exact: true }) });
+
+/** The rows of a figure table: a table on wide screens, a list on narrow ones. */
+const rowsOf = (section: Locator, phone: boolean, label: string) =>
+  phone
+    ? section.getByRole('list', { name: label, exact: true }).getByRole('listitem')
+    : section.locator('tbody > tr');
+
+/** The utilization printed in each row, null where a room has no opening hours. */
+async function utilizations(rows: Locator): Promise<(number | null)[]> {
+  return (await rows.allInnerTexts()).map((text) => {
+    const percent = /(\d+(?:\.\d+)?)%/.exec(text)?.[1];
+    return percent === undefined ? null : Number(percent);
+  });
+}
+
+test('shows a school administrator the whole picture', async ({ page, signIn, phone }) => {
+  await signIn('demo.admin');
+  await page.goto('admin/stats');
+  await expect(page.getByRole('heading', { level: 1, name: '使用统计' })).toBeVisible();
+  for (const title of ['趋势', '时段分布', '申请结果', '使用者院系', '院系与楼宇', '各房间']) {
+    await expect(page.getByRole('heading', { level: 2, name: title, exact: true })).toBeVisible();
+  }
+  await page.waitForLoadState('networkidle');
+  await expectNoOverflow(page);
+  await snap(page, 'stats');
+
+  // The trend reads out its busiest day, and any other one stepped to.
+  const trend = card(page, '趋势');
+  const readout = trend.locator('[aria-live=polite]');
+  await expect(readout).toContainText('使用率最高');
+  await trend.getByRole('group', { name: '趋势图，可用左右方向键逐个查看' }).focus();
+  await page.keyboard.press('End');
+  await expect(readout).not.toContainText('使用率最高');
+  await expect(readout).toContainText('申请');
+  await page.keyboard.press('Escape');
+  await expect(readout).toContainText('使用率最高');
+  // The figures behind it: one row a day over the last 30 days.
+  await trend.getByText('查看数据表').click();
+  await expect(trend.getByRole('table').getByRole('row')).toHaveCount(31);
+
+  // Weekday by hour, the working week at least.
+  const hours = page.getByRole('table', { name: '按星期和钟点的使用率' });
+  await expect(hours.getByRole('columnheader', { name: '周五' })).toBeVisible();
+  expect(await hours.getByRole('rowheader').count()).toBeGreaterThan(3);
+
+  await expect(
+    card(page, '申请结果').getByRole('list', { name: '申请结果' }).getByRole('listitem'),
+  ).toHaveCount(6);
+  expect(
+    await card(page, '使用者院系')
+      .getByRole('list', { name: '使用者院系' })
+      .getByRole('listitem')
+      .count(),
+  ).toBeGreaterThan(1);
+
+  // Buildings side by side, then one department picked from the comparison.
+  const groups = card(page, '院系与楼宇');
+  const groupBy = groups.getByRole('radiogroup', { name: '按院系或楼宇汇总' });
+  await groupBy.getByRole('radio', { name: '楼宇' }).click();
+  await expect(rowsOf(groups, phone, '楼宇')).toHaveCount(4);
+  await groupBy.getByRole('radio', { name: '院系' }).click();
+  const cs = rowsOf(groups, phone, '院系').filter({
+    has: page.getByRole('button', { name: '计算机学院', exact: true }),
+  });
+  const roomCount = Number(/(\d+) 个房间/.exec(await cs.innerText())?.[1]);
+  expect(roomCount).toBeGreaterThan(0);
+  await cs.getByRole('button', { name: '计算机学院', exact: true }).click();
+  await expect(page).toHaveURL(/[?&]departmentId=/);
+  await expect(
+    page.getByRole('combobox', { name: '院系', exact: true }).locator('option:checked'),
+  ).toHaveText('计算机学院');
+  const rooms = card(page, '各房间');
+  await expect(rowsOf(rooms, phone, '各房间')).toHaveCount(roomCount);
+  await page.getByRole('button', { name: '清除筛选' }).click();
+  await expect(rowsOf(rooms, phone, '各房间')).toHaveCount(14);
+
+  // Busiest rooms first; rooms without opening hours last.
+  await rooms.getByLabel('排序').selectOption({ label: '使用率从高到低' });
+  await expect(page).toHaveURL(/[?&]sort=utilization(&|$)/);
+  expect(page.url()).not.toContain('order=');
+  await page.waitForLoadState('networkidle');
+  await expect(rooms.locator('[aria-busy]')).toHaveCount(0);
+  if (!phone) {
+    await expect(rooms.getByRole('columnheader', { name: '使用率' })).toHaveAttribute(
+      'aria-sort',
+      'descending',
+    );
+  }
+  const shares = await utilizations(rowsOf(rooms, phone, '各房间'));
+  expect(shares).toHaveLength(14);
+  const known = shares.filter((s) => s !== null);
+  expect(known).toEqual(known.toSorted((a, b) => b - a));
+  expect(shares.slice(known.length).every((s) => s === null)).toBe(true);
+  await expectNoOverflow(page);
+});
+
+test('shows a room manager their own rooms only', async ({ page, signIn, phone }) => {
+  await signIn('demo.teacher');
+  await page.goto('admin/stats');
+  await expect(page.getByRole('heading', { level: 2, name: '时段分布' })).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  // Two rooms of one department in one building: nothing to compare.
+  await expect(page.getByRole('heading', { name: '院系与楼宇' })).toHaveCount(0);
+  await expect(rowsOf(card(page, '各房间'), phone, '各房间')).toHaveCount(2);
+  await expectNoOverflow(page);
+  await snap(page, 'stats-manager');
+});

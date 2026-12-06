@@ -34,6 +34,7 @@ import {
   PreviewResponse,
   RoomListQuery,
   RoomReviewQuery,
+  StatsOverviewQuery,
   StatsQuery,
   UserListQuery,
 } from '@rooms/shared/contracts';
@@ -55,7 +56,7 @@ import { listNotifications } from '../../src/modules/notifications/service.ts';
 import { adminReviews, roomReviews } from '../../src/modules/reviews/service.ts';
 import { listRooms, roomCalendar } from '../../src/modules/rooms/queries.ts';
 import { campusDay } from '../../src/modules/schedule/book.ts';
-import { roomStats } from '../../src/modules/stats/service.ts';
+import { roomStats, statsOverview } from '../../src/modules/stats/service.ts';
 import { listUsers } from '../../src/modules/users/service.ts';
 import type { SQL } from 'drizzle-orm';
 
@@ -432,6 +433,14 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
       run: (q) => roomStats(q, p.school, StatsQuery.parse(month)),
     },
     {
+      name: '使用统计概览：院系，近 30 天',
+      run: (q) => statsOverview(q, p.department, StatsOverviewQuery.parse(month)),
+    },
+    {
+      name: '使用统计概览：校级，近 30 天',
+      run: (q) => statsOverview(q, p.school, StatsOverviewQuery.parse(month)),
+    },
+    {
       name: '评价管理：校级',
       run: (q) => adminReviews(q, p.school, AdminReviewQuery.parse({})),
     },
@@ -675,7 +684,14 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
     start: 600,
     end: 660,
   }));
-  const endpoints: { name: string; session: Session; call: Call; mix: number }[] = [
+  const endpoints: {
+    name: string;
+    session: Session;
+    call: Call;
+    mix: number;
+    /** The whole school's statistics: measured with fewer requests, outside the mix. */
+    heavy?: boolean;
+  }[] = [
     {
       name: 'GET /auth/session',
       session: as.student,
@@ -790,6 +806,20 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
       session: as.school,
       call: { method: 'GET', path: `/admin/stats?${month}` },
       mix: 0,
+      heavy: true,
+    },
+    {
+      name: 'GET /admin/stats/overview（院系，近 30 天）',
+      session: as.department,
+      call: { method: 'GET', path: `/admin/stats/overview?${month}` },
+      mix: 1,
+    },
+    {
+      name: 'GET /admin/stats/overview（校级，近 30 天）',
+      session: as.school,
+      call: { method: 'GET', path: `/admin/stats/overview?${month}` },
+      mix: 0,
+      heavy: true,
     },
     {
       name: 'GET /admin/reviews（校级）',
@@ -829,8 +859,7 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
       );
     for (const e of endpoints) {
       await load(() => e, 20, Math.min(4, CONCURRENCY));
-      const heavy = e.name.includes('stats（校级');
-      const timing = await load(() => e, heavy ? schoolStatsRequests : REQUESTS, CONCURRENCY);
+      const timing = await load(() => e, e.heavy ? schoolStatsRequests : REQUESTS, CONCURRENCY);
       results.push({ name: e.name, timing });
       row(e.name, timing);
       if (timing.firstError) say(`  首个错误：${timing.firstError}`);

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { FUTURE_BAR, HEAT_STEPS } from '../src/features/admin/stats/scale.ts';
 import { parseThemeChoice, resolveTheme, THEME_BAR, THEME_STORAGE_KEY } from '../src/lib/theme.ts';
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
@@ -33,6 +34,16 @@ function luminance(hex: string): number {
 function contrast(a: string, b: string): number {
   const [hi = 0, lo = 0] = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return (hi + 0.05) / (lo + 0.05);
+}
+
+/** `top` laid over `under` at `percent` opacity, as the browser composites `bg-top/percent`. */
+function over(top: string, under: string, percent: number): string {
+  const channel = (hex: string, i: number) => parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16);
+  const share = percent / 100;
+  return `#${[0, 1, 2]
+    .map((i) => Math.round(channel(top, i) * share + channel(under, i) * (1 - share)))
+    .map((c) => c.toString(16).padStart(2, '0'))
+    .join('')}`;
 }
 
 /**
@@ -84,6 +95,20 @@ describe('colours', () => {
         const ratio = contrast(palette.get(fg) ?? '', palette.get(bg) ?? '');
         return ratio >= min ? [] : [`${fg} on ${bg}: ${ratio.toFixed(2)} < ${min}`];
       });
+      expect(low).toEqual([]);
+    });
+
+    it(`keeps the statistics charts readable in ${mode} mode`, () => {
+      const brand = palette.get('brand') ?? '';
+      const surface = palette.get('surface') ?? '';
+      // The hour table prints each figure on its shade of the brand colour, laid over the card.
+      const low = HEAT_STEPS.flatMap(({ share, text }) => {
+        const ratio = contrast(palette.get(text) ?? '', over(brand, surface, share));
+        return ratio >= 4.5 ? [] : [`${text} on brand/${share}: ${ratio.toFixed(2)} < 4.5`];
+      });
+      // Columns after today are lighter, but still stand out from the card.
+      const future = contrast(over(brand, surface, FUTURE_BAR.share), surface);
+      if (future < 3) low.push(`brand/${FUTURE_BAR.share} on surface: ${future.toFixed(2)} < 3`);
       expect(low).toEqual([]);
     });
   }
