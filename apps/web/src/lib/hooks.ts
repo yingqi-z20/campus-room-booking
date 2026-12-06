@@ -13,7 +13,7 @@ export function useDebounced<T>(value: T, ms = 300): T {
   return debounced;
 }
 
-/** Sets the browser tab title: "page · 空间预约系统". */
+/** Sets the browser tab title: "page · 校园资源预约系统". */
 export function useTitle(title: string | null | undefined): void {
   const { t } = useI18n();
   const app = t('common.shell.footer');

@@ -100,7 +100,7 @@ function usageCounts(kind: CatalogKind, id: string, usage: CatalogUsage | undefi
 }
 type Counts = NonNullable<ReturnType<typeof usageCounts>>;
 
-/** What uses an entry in words ("12 个房间", "340 名成员"); empty when nothing does. */
+/** What uses an entry in words ("12 项资源", "340 名成员"); empty when nothing does. */
 function useUsageParts() {
   const { t } = useI18n();
   return (counts: Counts): string[] =>

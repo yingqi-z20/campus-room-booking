@@ -236,7 +236,7 @@ where day not in (p.today - 61, p.today - 60);
 create temporary table cap_manager as
 select g as m, uuidv7() as id from cap_param p, generate_series(1, (p.rooms + 4) / 5) g;
 insert into users (id, username, name, email, source)
-select id, 'cap.mgr' || lpad(m::text, 4, '0'), '房间管理员 ' || m,
+select id, 'cap.mgr' || lpad(m::text, 4, '0'), '资源管理员 ' || m,
        'mgr' || m || '@example.edu', 'admin'
 from cap_manager;
 insert into room_grants (room_id, user_id, created_by)

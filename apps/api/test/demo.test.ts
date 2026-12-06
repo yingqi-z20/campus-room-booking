@@ -1,6 +1,6 @@
 import { PRESETS } from '@rooms/dev-idp/users';
 import { weekNumber } from '@rooms/shared';
-import type { RoomPage, StatsResponse } from '@rooms/shared/contracts';
+import type { RoomPage, StatsOverview, StatsResponse } from '@rooms/shared/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from '../src/db/client.ts';
 import { scanNoShows } from '../src/modules/attendance/service.ts';
@@ -68,6 +68,17 @@ describe('demo data', () => {
     );
     expect(stats.statusCode, stats.body).toBe(200);
     expect(stats.json<StatsResponse>().totals.bookings.approved).toBeGreaterThan(30);
+    const overview = await school.client.get(
+      `${API}/admin/stats/overview?from=2026-11-09&to=${TODAY}`,
+    );
+    expect(overview.statusCode, overview.body).toBe(200);
+    const charts = overview.json<StatsOverview>();
+    expect(charts).toMatchObject({ rooms: 14, interval: 'day' });
+    expect(charts.byDepartment).toHaveLength(4);
+    expect(charts.byBuilding).toHaveLength(4);
+    expect(charts.hours.some((h) => h.approvedMinutes > 0)).toBe(true);
+    expect(charts.trend.some((p) => p.approvedMinutes > 0)).toBe(true);
+    expect(charts.byApplicantDepartment.length).toBeGreaterThan(1);
 
     // The development identity provider offers exactly these people, with the same profile,
     // so signing in as one of them keeps their name and department.

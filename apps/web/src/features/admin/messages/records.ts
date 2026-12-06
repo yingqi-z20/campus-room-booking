@@ -3,7 +3,7 @@ import { defineMessages } from '../../../i18n/define.ts';
 export const records = defineMessages(
   {
     title: '预约记录',
-    description: '你管理的房间的全部预约，最新的在前。可以撤销批准、更正签到记录或导出。',
+    description: '你管理的资源的全部预约，最新的在前。可以撤销批准、更正签到记录或导出。',
     applicantSearch: '申请人姓名或账号',
     statusAll: '全部',
     attendanceAll: '全部',
@@ -30,7 +30,7 @@ export const records = defineMessages(
   {
     title: 'Bookings',
     description:
-      'Every booking in the rooms you manage, newest first. Revoke approvals, correct attendance or export.',
+      'All bookings for the resources you manage, newest first. Revoke approvals, correct attendance or export.',
     applicantSearch: 'Applicant name or username',
     statusAll: 'All',
     attendanceAll: 'All',

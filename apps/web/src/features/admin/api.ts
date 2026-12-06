@@ -12,9 +12,10 @@ import type {
   ItemResults,
   MailTestRequest,
   ModerateRequest,
+  RoomStatsPage,
   SettingsPatch,
   SettingsResponse,
-  StatsResponse,
+  StatsOverview,
   SystemStatus,
   TermInput,
 } from '@rooms/shared/contracts';
@@ -113,12 +114,20 @@ export function useModerateReview() {
   });
 }
 
-export function useAdminStats(q: Query, options: { enabled: boolean }) {
+export function useRoomStatsPage(q: Query) {
   return useQuery({
-    queryKey: [...adminKeys.stats, q],
-    queryFn: ({ signal }) => api.get<StatsResponse>('/admin/stats', q, signal),
+    queryKey: [...adminKeys.stats, 'rooms', q],
+    queryFn: ({ signal }) => api.get<RoomStatsPage>('/admin/stats/rooms', q, signal),
     placeholderData: keepPreviousData,
-    enabled: options.enabled,
+  });
+}
+
+/** The charts of the statistics page: the filters only, so paging and sorting keep them. */
+export function useStatsOverview(q: Query) {
+  return useQuery({
+    queryKey: [...adminKeys.stats, 'overview', q],
+    queryFn: ({ signal }) => api.get<StatsOverview>('/admin/stats/overview', q, signal),
+    placeholderData: keepPreviousData,
   });
 }
 

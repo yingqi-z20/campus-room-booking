@@ -104,15 +104,15 @@ Docker 部署中，数据库就绪后先运行 `migrate`。它失败时查看 `d
 | `SMTP_SECURE`            | `true`  | 开关     | `true` 是隐式 TLS（465 端口）；`false` 是先明文连接再 STARTTLS（587 端口）                                |
 | `SMTP_REQUIRE_TLS`       | `true`  | 开关     | `SMTP_SECURE=false` 时要求必须升级到 TLS，服务器不支持 STARTTLS 就不发                                    |
 | `SMTP_USER`、`SMTP_PASS` | 不设    |          | 发信账号。不设 `SMTP_USER` 时不做认证                                                                     |
-| `SMTP_FROM`              | 不设    |          | 发件人，如 `空间预约系统 <rooms@example.edu>`，`MAIL_ENABLED=true` 时必填                                 |
+| `SMTP_FROM`              | 不设    |          | 发件人，如 `校园资源预约系统 <rooms@example.edu>`，`MAIL_ENABLED=true` 时必填                             |
 | `MAIL_RECIPIENT_DOMAINS` | 空      | 列表     | 收件域白名单，子域名也算，开头的 `@` 会去掉；留空不限制。不在名单里的收件人记为“未发送”，测试邮件直接拒绝 |
 
 ## 文件和站点
 
 | 变量            | 默认             | 取值            | 说明                                                                                                  |
 | --------------- | ---------------- | --------------- | ----------------------------------------------------------------------------------------------------- |
-| `UPLOAD_DIR`    | `./data/uploads` | 路径            | 房间照片的目录，相对路径相对于进程的工作目录。镜像里是 `/data/uploads`（`uploads` 数据卷）            |
-| `UPLOAD_MAX_MB` | `10`             | 大于 0，最大 50 | 上传文件（房间照片、CSV 导入）的大小上限，可以是小数。前面的 nginx 的 `client_max_body_size` 要比它大 |
+| `UPLOAD_DIR`    | `./data/uploads` | 路径            | 资源照片的目录，相对路径相对于进程的工作目录。镜像里是 `/data/uploads`（`uploads` 数据卷）            |
+| `UPLOAD_MAX_MB` | `10`             | 大于 0，最大 50 | 上传文件（资源照片、CSV 导入）的大小上限，可以是小数。前面的 nginx 的 `client_max_body_size` 要比它大 |
 | `WEB_DIST_DIR`  | `apps/web/dist`  | 路径            | 网页构建产物的目录                                                                                    |
 | `METRICS_TOKEN` | 不设             | 至少 16 个字符  | 设置后开启根路径的 `/metrics`，请求要带 `Authorization: Bearer <令牌>`；不设时 `/metrics` 返回 404    |
 | `SITE_NOINDEX`  | `false`          | 开关            | 页面和响应头带 noindex，不让搜索引擎收录。测试站设为 `true`                                           |

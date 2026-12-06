@@ -60,7 +60,7 @@ export const DEFAULT_CHECKIN: CheckinRules = { mode: 'none', openBefore: 15, clo
 export const RoomPhotoMediaType = z.enum(['image/jpeg', 'image/png', 'image/webp']);
 export const ROOM_PHOTO_UPLOAD_FIELD = 'photo';
 export const RoomPhotoUploadBody = z
-  .object({ [ROOM_PHOTO_UPLOAD_FIELD]: z.file().describe('Room photo') })
+  .object({ [ROOM_PHOTO_UPLOAD_FIELD]: z.file().describe('Resource photo') })
   .catchall(z.string());
 
 /** Image URLs relative to the application base (the web client sets `<base href>`). */
@@ -166,10 +166,10 @@ export const RoomCodeMatches = z
   .array(
     z.object({
       requested: RoomCodeSpelling,
-      room: NamedRef.nullable().describe('Null when multiple rooms match and none is exact.'),
+      room: NamedRef.nullable().describe('Null when multiple resources match and none is exact.'),
     }),
   )
-  .describe('One entry per requested code that matches at least one enabled room.');
+  .describe('One entry per requested code that matches at least one enabled resource.');
 export type RoomCodeMatches = z.infer<typeof RoomCodeMatches>;
 
 // ---- Calendar ----

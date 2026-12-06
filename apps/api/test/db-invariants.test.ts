@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from '../src/db/client.ts';
 import { pgCode } from '../src/db/errors.ts';
 import { assertSchemaReady, runMigrations } from '../src/db/migrate.ts';
@@ -204,6 +204,49 @@ describe('append-only and immutable tables', () => {
 });
 
 describe('transactions', () => {
+  it('rejects queued reads when a snapshot fails before returning the connection', async () => {
+    const queued: Promise<unknown>[] = [];
+    const snapshot = t.db.readSnapshot((q) => {
+      const failed = q.one(sql`select 1 / 0`);
+      for (let i = 0; i < 3; i++)
+        queued.push(q.one(sql`select current_setting('transaction_isolation')`));
+      return Promise.all([failed, ...queued]);
+    });
+    await expect(snapshot).rejects.toMatchObject({ code: '22012' });
+    expect((await Promise.allSettled(queued)).map((r) => r.status)).toEqual([
+      'rejected',
+      'rejected',
+      'rejected',
+    ]);
+    expect(await t.db.one(sql`select 1 as value`)).toEqual({ value: 1 });
+  });
+
+  it('closes the reader to delayed branches when the callback throws', async () => {
+    const resume = Promise.withResolvers<void>();
+    let late: Promise<unknown> = Promise.resolve();
+    await expect(
+      t.db.readSnapshot(async (q) => {
+        late = resume.promise.then(() => q.one(sql`select 1`));
+        throw new Error('report cancelled');
+      }),
+    ).rejects.toThrow('report cancelled');
+    resume.resolve();
+    await expect(late).rejects.toThrow('Transaction has ended');
+  });
+
+  it('can roll back to a savepoint as soon as the first queued query fails', async () => {
+    const value = await t.db.tx(async (tx) => {
+      await tx.exec(sql`savepoint before_read`);
+      const first = sqlState(tx.one(sql`select 1 / 0`));
+      const siblings = Array.from({ length: 8 }, () => sqlState(tx.one(sql`select 2`)));
+      expect(await first).toBe('22012');
+      await tx.exec(sql`rollback to savepoint before_read`);
+      expect(await Promise.all(siblings)).toEqual(Array(siblings.length).fill('22012'));
+      return tx.one(sql`select 3 as value`);
+    });
+    expect(value).toEqual({ value: 3 });
+  });
+
   it('turn lock waits beyond lock_timeout into BUSY', async () => {
     const holder = await t.db.pool.connect();
     try {
@@ -265,6 +308,21 @@ describe('transactions', () => {
       })
       .catch(() => undefined);
     expect(calls).toEqual(['committed']);
+  });
+
+  it('rejects the transaction and skips its hooks when COMMIT rolls back', async () => {
+    const id = uuidv7();
+    const afterCommit = vi.fn();
+    await expect(
+      t.db.tx(async (tx) => {
+        await tx.exec(sql`insert into audit_log (id, action) values (${id}, 'test.action')`);
+        tx.afterCommit(afterCommit);
+        expect(await sqlState(tx.exec(sql`select 1 / 0`))).toBe('22012');
+        return 'done';
+      }),
+    ).rejects.toThrow('Transaction failed to commit (ROLLBACK)');
+    expect(afterCommit).not.toHaveBeenCalled();
+    expect(await t.db.one(sql`select id from audit_log where id = ${id}`)).toBeUndefined();
   });
 
   it('read app_now() once per transaction', async () => {

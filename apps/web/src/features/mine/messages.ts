@@ -5,7 +5,7 @@ export const mine = defineMessages(
     page: {
       title: '我的预约',
       description: '跟踪审批进度、按时签到；用完后可以匿名评价。',
-      book: '预约空间',
+      book: '预约资源',
       dismiss: '知道了',
     },
     filters: {
@@ -25,7 +25,7 @@ export const mine = defineMessages(
       emptyPast: '没有已结束的预约',
       emptyAll: '还没有预约记录',
       emptyFiltered: '没有符合条件的预约',
-      emptyHint: '在空间目录中找到合适的房间，点选时段即可预约。',
+      emptyHint: '在资源目录中找到合适的资源，点选时段即可预约。',
       selected_one: '已选 {count} 个场次',
       selected_other: '已选 {count} 个场次',
       cancelSelected: '撤销所选',
@@ -33,14 +33,14 @@ export const mine = defineMessages(
       selectRow: '选择 {room} {day} {span}',
       purpose: '{purpose} · {people}',
       fresh: '刚提交',
-      reviewHidden: '这条评价已被管理员隐藏，仅你和这间房的管理者可见。',
+      reviewHidden: '这条评价已被管理员隐藏，仅你和这项资源的管理者可见。',
     },
     checkin: {
       action: '签到',
       at: '{time} 签到',
       opensAt: '{time} 起可签到',
       until: '签到截止 {time}',
-      scan: '请扫描房间内的二维码签到',
+      scan: '请扫描使用地点的二维码签到',
       success: '签到成功',
     },
     cancel: {
@@ -68,7 +68,7 @@ export const mine = defineMessages(
       saved: '评价已保存',
       remove: '删除评价',
       removed: '评价已删除',
-      hidden: '管理员已隐藏这条评价，现在仅你和这间房的管理者可见。可以修改，隐藏期间不能删除。',
+      hidden: '管理员已隐藏这条评价，现在仅你和这项资源的管理者可见。可以修改，隐藏期间不能删除。',
     },
     attendance: {
       counting_one:
@@ -82,7 +82,7 @@ export const mine = defineMessages(
       title: 'My bookings',
       description:
         'Follow approvals and check in on time; afterwards you can leave an anonymous review.',
-      book: 'Book a space',
+      book: 'Book a resource',
       dismiss: 'Got it',
     },
     filters: {
@@ -102,7 +102,7 @@ export const mine = defineMessages(
       emptyPast: 'No past bookings',
       emptyAll: 'No bookings yet',
       emptyFiltered: 'No bookings match',
-      emptyHint: 'Find a room in the directory and pick times to book it.',
+      emptyHint: 'Find a resource in the directory and pick times to book it.',
       selected_one: '{count} session selected',
       selected_other: '{count} sessions selected',
       cancelSelected: 'Cancel selected',
@@ -111,14 +111,14 @@ export const mine = defineMessages(
       purpose: '{purpose} · {people}',
       fresh: 'Just submitted',
       reviewHidden:
-        "An administrator hid this review; only you and the room's managers can see it.",
+        "An administrator hid this review; only you and the resource's managers can see it.",
     },
     checkin: {
       action: 'Check in',
       at: 'Checked in at {time}',
       opensAt: 'Check-in opens at {time}',
       until: 'Check in by {time}',
-      scan: 'Scan the QR code in the room to check in',
+      scan: 'Scan the QR code at the booking location to check in',
       success: 'Checked in',
     },
     cancel: {
@@ -149,7 +149,7 @@ export const mine = defineMessages(
       remove: 'Delete review',
       removed: 'Review deleted',
       hidden:
-        "An administrator hid this review; only you and the room's managers can see it now. You can edit it, but not delete it while it is hidden.",
+        "An administrator hid this review; only you and the resource's managers can see it now. You can edit it, but not delete it while it is hidden.",
     },
     attendance: {
       counting_one:

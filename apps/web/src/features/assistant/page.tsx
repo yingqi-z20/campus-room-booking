@@ -55,6 +55,13 @@ type Turn =
   | { id: number; role: 'user'; text: string }
   | { id: number; role: 'assistant'; reply: AssistantReply };
 
+type SearchResult = Extract<AssistantReply, { kind: 'results' }>;
+
+function resultHeading(t: ReturnType<typeof useI18n>['t'], reply: SearchResult): string {
+  if (reply.options.length > 0) return t('assistant.results', { count: reply.options.length });
+  return t(reply.unconfirmed ? 'assistant.unconfirmed' : 'assistant.noResults');
+}
+
 const STORAGE_KEY = 'rooms.assistant.v1';
 /** Turns kept on screen and in this tab; the server reads only the last few. */
 const MAX_TURNS = 20;
@@ -122,14 +129,17 @@ function saveTurns(turns: readonly Turn[]) {
   }
 }
 
-function historyOf(turns: readonly Turn[], fallback: string): AssistantRequest['history'] {
-  return turns
-    .slice(-MAX_HISTORY)
-    .map((turn) =>
-      turn.role === 'user'
-        ? { role: 'user', content: turn.text }
-        : historyTurn(turn.reply, fallback),
+function historyOf(
+  turns: readonly Turn[],
+  t: ReturnType<typeof useI18n>['t'],
+): AssistantRequest['history'] {
+  return turns.slice(-MAX_HISTORY).map((turn) => {
+    if (turn.role === 'user') return { role: 'user', content: turn.text };
+    const fallback = t(
+      turn.reply.kind === 'clarify' ? 'assistant.clarifyFallback' : 'assistant.unconfirmed',
     );
+    return historyTurn(turn.reply, fallback);
+  });
 }
 
 /** Carries the head count into the booking form, unless the person has filled it in. */
@@ -181,21 +191,14 @@ function Assistant() {
     setAnnouncement(t('assistant.thinking'));
     scrollTo.current = PENDING_ID;
     try {
-      const reply = await ask.mutateAsync({ message, history: historyOf(turns, fallback) });
+      const reply = await ask.mutateAsync({ message, history: historyOf(turns, t) });
       const question: Turn = { id: nextId(), role: 'user', text: message };
       const answer: Turn = { id: nextId(), role: 'assistant', reply };
       setTurns((prev) => [...prev, question, answer].slice(-MAX_TURNS));
       setAnnouncement(
         reply.kind === 'clarify'
           ? (reply.message ?? fallback)
-          : [
-              reply.message,
-              reply.options.length > 0
-                ? t('assistant.results', { count: reply.options.length })
-                : t('assistant.noResults'),
-            ]
-              .filter(Boolean)
-              .join(' '),
+          : [reply.message, resultHeading(t, reply)].filter(Boolean).join(' '),
       );
       scrollTo.current = `turn-${question.id}`;
     } catch (err) {
@@ -247,11 +250,7 @@ function Assistant() {
                 {turn.reply.kind === 'clarify' ? (
                   <Bubble>{turn.reply.message ?? t('assistant.clarifyFallback')}</Bubble>
                 ) : (
-                  <Results
-                    query={turn.reply.query}
-                    options={turn.reply.options}
-                    message={turn.reply.message}
-                  />
+                  <Results reply={turn.reply} />
                 )}
               </Answer>
             ),
@@ -367,32 +366,23 @@ function Bubble({ children }: { children: ReactNode }) {
   );
 }
 
-function Results({
-  query,
-  options,
-  message,
-}: {
-  query: AssistantQuery;
-  options: readonly AssistantOption[];
-  message: string | null;
-}) {
+function Results({ reply }: { reply: SearchResult }) {
   const { t } = useI18n();
+  const { query, options, message, unconfirmed } = reply;
   return (
     <div className="flex flex-col gap-3">
       {message ? <Bubble>{message}</Bubble> : null}
       <div className="rounded-2xl rounded-tl-md border border-line bg-surface px-4 py-3">
         {/* Each answer is a section of the page: the rooms in it are its subheadings. */}
-        <h2 className="text-sm font-medium text-ink">
-          {options.length > 0
-            ? t('assistant.results', { count: options.length })
-            : t('assistant.noResults')}
-        </h2>
+        <h2 className="text-sm font-medium text-ink">{resultHeading(t, reply)}</h2>
         <QuerySummary query={query} />
         {options.length > 0 ? (
           <p className="mt-2 text-xs leading-relaxed text-muted">{t('assistant.resultsNote')}</p>
         ) : (
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
-            <p className="text-sm leading-relaxed text-muted">{t('assistant.noResultsHint')}</p>
+            <p className="text-sm leading-relaxed text-muted">
+              {t(unconfirmed ? 'assistant.unconfirmedHint' : 'assistant.noResultsHint')}
+            </p>
             <Link
               to={{ pathname: '/', search: directorySearch(query) }}
               className="inline-flex items-center gap-1 text-sm font-medium text-brand hover:underline"
@@ -416,9 +406,10 @@ function Results({
   );
 }
 
-/** The directory with what can carry over: seats, equipment and campus. */
+/** Carry the resource name or code and the supported filters over to the directory. */
 function directorySearch(query: AssistantQuery): string {
   const params = new URLSearchParams();
+  if (query.resource) params.set('q', query.resource);
   if (query.campus) params.set('campus', query.campus.id);
   if (query.attendees > 1) params.set('seats', String(query.attendees));
   if (query.tags.length > 0) params.set('tags', query.tags.map((tag) => tag.id).join(','));
@@ -442,6 +433,7 @@ function QuerySummary({ query }: { query: AssistantQuery }) {
     t('assistant.query.people', { count: query.attendees }),
     ...query.tags.map((tag) => format.name(tag)),
     query.campus ? format.name(query.campus) : null,
+    query.resource ? t('assistant.query.keyword', { word: query.resource }) : null,
     ...query.keywords.map((word) => t('assistant.query.keyword', { word })),
   ].filter((term) => term !== null);
   return (

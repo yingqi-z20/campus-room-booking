@@ -1,4 +1,4 @@
-# 空间预约系统 · Space Booking
+# 校园资源预约系统 · Campus Resource Booking
 #
 # One image for the API, the worker and the command line. It also carries the development
 # identity provider for test sites, which only runs when started explicitly (docs/deploy.md).

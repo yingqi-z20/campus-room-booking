@@ -163,7 +163,7 @@ export async function startFakeSmtp(): Promise<FakeSmtp> {
       SMTP_REQUIRE_TLS: 'false',
       SMTP_USER,
       SMTP_PASS,
-      SMTP_FROM: '空间预约系统 <rooms@rooms.test>',
+      SMTP_FROM: '校园资源预约系统 <rooms@rooms.test>',
       MAIL_RECIPIENT_DOMAINS: 'example.edu',
     }),
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),

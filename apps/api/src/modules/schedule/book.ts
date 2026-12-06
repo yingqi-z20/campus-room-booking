@@ -58,6 +58,18 @@ export class ScheduleBook {
     return this.exceptions.get(roomId)?.has(day) ?? false;
   }
 
+  /** Exception days in the range loaded by loadScheduleBook. */
+  exceptionDays(roomId: string): Iterable<string> {
+    return this.exceptions.get(roomId)?.keys() ?? [];
+  }
+
+  /** Rooms with the same template timeline have the same regular hours throughout this range. */
+  regularScheduleKey(roomId: string, first: string): string {
+    return (this.assignments.get(roomId) ?? [])
+      .map((a) => `${a.from <= first ? first : a.from}/${a.templateId}`)
+      .join(',');
+  }
+
   templateIdOn(roomId: string, day: string): string | null {
     const list = this.assignments.get(roomId);
     if (!list) return null;

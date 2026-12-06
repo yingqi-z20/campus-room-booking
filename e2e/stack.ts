@@ -143,7 +143,7 @@ async function prepareDatabase(stack: StackName, env: NodeJS.ProcessEnv): Promis
 /**
  * Answers like an OpenAI-compatible provider: a search for "tomorrow" (明天) with the head
  * count, afternoon and projector when mentioned; a question back for anything else. Given
- * the search's options, it shows the first ones with a short remark.
+ * the search's options, it picks the first ones. For the microscope example, the pick fails.
  */
 function fakeModel(): void {
   const server = createServer((req, res) => {
@@ -160,8 +160,14 @@ function fakeModel(): void {
       const today = /Today is (\d{4}-\d{2}-\d{2})/.exec(body.messages[0]?.content ?? '')?.[1];
       const last = body.messages.at(-1);
       const text = last?.content ?? '';
+      const request = body.messages.findLast((message) => message.role === 'user')?.content ?? '';
+      const microscope = /显微镜|microscope/i.test(request);
       let message: Record<string, unknown>;
       if (last?.role === 'tool') {
+        if (microscope) {
+          res.writeHead(503).end('Model selection unavailable');
+          return;
+        }
         const found = (JSON.parse(text) as { options: { n: number }[] }).options;
         message = {
           role: 'assistant',
@@ -174,7 +180,7 @@ function fakeModel(): void {
                 name: 'show_options',
                 arguments: JSON.stringify({
                   options: found.slice(0, 6).map((o) => o.n),
-                  message: '这几间房的简介都符合你的要求。',
+                  message: '这些资源的简介都符合你的要求。',
                 }),
               },
             },
@@ -185,6 +191,8 @@ function fakeModel(): void {
         const people = /(\d+)\s*(人|people|person)/i.exec(text)?.[1];
         const args = {
           day: day.slice(0, 10),
+          resource: microscope ? '显微镜' : null,
+          ...(microscope ? { duration: 120 } : {}),
           ...(people ? { attendees: Number(people) } : {}),
           ...(/下午|afternoon/i.test(text) ? { earliest: '13:00', latest: '18:00' } : {}),
           ...(/投影|projector/i.test(text) ? { tags: ['projector'] } : {}),

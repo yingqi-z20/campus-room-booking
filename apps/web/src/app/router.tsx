@@ -71,7 +71,7 @@ const ADMIN_CHILDREN = [
     import('../features/admin/restrictions.tsx').then((m) => m.RestrictionsPage),
   ),
   adminPage('reviews', () => import('../features/admin/reviews.tsx').then((m) => m.ReviewsPage)),
-  adminPage('stats', () => import('../features/admin/stats.tsx').then((m) => m.StatsPage)),
+  adminPage('stats', () => import('../features/admin/stats/page.tsx').then((m) => m.StatsPage)),
   adminPage('audit', () => import('../features/admin/audit.tsx').then((m) => m.AuditPage)),
   adminPage('imports', () => import('../features/admin/imports.tsx').then((m) => m.ImportsPage)),
   adminPage('catalog', () => import('../features/admin/catalog.tsx').then((m) => m.CatalogPage)),

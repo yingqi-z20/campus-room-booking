@@ -34,6 +34,8 @@ import {
   PreviewResponse,
   RoomListQuery,
   RoomReviewQuery,
+  STATS_ROOM_PAGE_SIZE,
+  StatsOverviewQuery,
   StatsQuery,
   UserListQuery,
 } from '@rooms/shared/contracts';
@@ -55,7 +57,7 @@ import { listNotifications } from '../../src/modules/notifications/service.ts';
 import { adminReviews, roomReviews } from '../../src/modules/reviews/service.ts';
 import { listRooms, roomCalendar } from '../../src/modules/rooms/queries.ts';
 import { campusDay } from '../../src/modules/schedule/book.ts';
-import { roomStats } from '../../src/modules/stats/service.ts';
+import { roomStats, roomStatsPage, statsOverview } from '../../src/modules/stats/service.ts';
 import { listUsers } from '../../src/modules/users/service.ts';
 import type { SQL } from 'drizzle-orm';
 
@@ -230,22 +232,32 @@ function walk(node: PlanNode, visit: (n: PlanNode) => void): void {
 
 /** Runs every statement twice: once under EXPLAIN ANALYZE, once for real. */
 class Explaining implements Queryable {
-  readonly statements: Statement[] = [];
-  private readonly pool: pg.Pool;
+  readonly statements: Statement[];
+  private readonly db: Database;
+  private readonly reader: Queryable;
   private readonly big: ReadonlySet<string>;
 
-  constructor(pool: pg.Pool, big: ReadonlySet<string>) {
-    this.pool = pool;
+  constructor(
+    db: Database,
+    big: ReadonlySet<string>,
+    reader: Queryable = db,
+    statements: Statement[] = [],
+  ) {
+    this.db = db;
     this.big = big;
+    this.reader = reader;
+    this.statements = statements;
+  }
+
+  readSnapshot<T>(read: (q: Queryable) => Promise<T>): Promise<T> {
+    return this.db.readSnapshot((q) => read(new Explaining(this.db, this.big, q, this.statements)));
   }
 
   async query<T extends object>(q: SQL): Promise<T[]> {
-    const { sql: text, params } = dialect.sqlToQuery(q);
-    const result = await this.pool.query<{ 'QUERY PLAN': Explained[] }>(
-      `explain (analyze, buffers, format json) ${text}`,
-      params,
+    const result = await this.reader.one<{ 'QUERY PLAN': Explained[] }>(
+      sql`explain (analyze, buffers, format json) ${q}`,
     );
-    const explained = result.rows[0]?.['QUERY PLAN'][0];
+    const explained = result?.['QUERY PLAN'][0];
     if (!explained) throw new Error('no plan');
     const seqScans: string[] = [];
     walk(explained.Plan, (n) => {
@@ -258,12 +270,12 @@ class Explaining implements Queryable {
       }
     });
     this.statements.push({
-      text: text.replace(/\s+/g, ' ').trim().slice(0, 160),
+      text: dialect.sqlToQuery(q).sql.replace(/\s+/g, ' ').trim().slice(0, 160),
       planningMs: explained['Planning Time'],
       executionMs: explained['Execution Time'],
       seqScans,
     });
-    return (await this.pool.query<T>(text, params)).rows;
+    return this.reader.query<T>(q);
   }
 
   async one<T extends object>(q: SQL): Promise<T | undefined> {
@@ -336,12 +348,39 @@ async function fixtures(db: Database, today: string): Promise<Fixtures> {
 
 interface Scenario {
   name: string;
-  run: (q: Queryable) => Promise<unknown>;
+  run: (q: Queryable & Pick<Database, 'readSnapshot'>) => Promise<unknown>;
+}
+
+/** The dashboard includes today in its default 30 campus days. */
+function dashboardRange(today: string) {
+  return { from: addDays(today, -29), to: today };
+}
+
+function dashboardRoomPage(today: string, page: number) {
+  return {
+    ...dashboardRange(today),
+    sort: 'room',
+    order: 'asc',
+    page: String(page),
+    pageSize: String(STATS_ROOM_PAGE_SIZE),
+  };
 }
 
 function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
   const p = f.people;
   const month = { from: addDays(f.today, -30), to: f.today };
+  const overviewQuery = StatsOverviewQuery.parse(dashboardRange(f.today));
+  const assistantQuery = {
+    day: f.weekday,
+    attendees: 30,
+    earliest: 780,
+    latest: 1080,
+    duration: null,
+    tags: [f.projector],
+    campus: null,
+    resource: null,
+    keywords: ['安静'],
+  };
   const previewRows = Array.from({ length: 10 }, (_, i) => ({
     roomId: f.studyRoom,
     day: addDays(f.today, 1 + i),
@@ -349,13 +388,13 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
     end: 660,
   }));
   return [
-    { name: '空间目录：首页', run: (q) => listRooms(q, p.student, RoomListQuery.parse({})) },
+    { name: '资源目录：首页', run: (q) => listRooms(q, p.student, RoomListQuery.parse({})) },
     {
-      name: '空间目录：搜索“研讨”',
+      name: '资源目录：搜索“研讨”',
       run: (q) => listRooms(q, p.student, RoomListQuery.parse({ q: '研讨' })),
     },
     {
-      name: '空间目录：校区 + 30 座 + 投影',
+      name: '资源目录：校区 + 30 人 + 投影',
       run: (q) =>
         listRooms(
           q,
@@ -364,12 +403,12 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
         ),
     },
     {
-      name: '空间目录：按空闲时段（全校）',
+      name: '资源目录：按空闲时段（全校）',
       run: (q) =>
         listRooms(q, p.student, RoomListQuery.parse({ day: f.weekday, start: '810', end: '910' })),
     },
     {
-      name: '房间周日历（最热门的房间）',
+      name: '资源周日历（最热门的资源）',
       run: (q) => roomCalendar(q, p.student, f.popularRoom, f.monday, 7),
     },
     {
@@ -388,7 +427,7 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
       run: (q) => myBookings(q, p.heavy, MyBookingsQuery.parse({ when: 'all' })),
     },
     {
-      name: '房间评价（最热门的房间）',
+      name: '资源评价（最热门的资源）',
       run: (q) => roomReviews(q, p.student, f.popularRoom, RoomReviewQuery.parse({})),
     },
     {
@@ -396,7 +435,7 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
       run: (q) => listNotifications(q, p.heavy, NotificationQuery.parse({})),
     },
     {
-      name: '待审批：房间管理员',
+      name: '待审批：资源管理员',
       run: (q) => approvalQueue(q, p.manager, ApprovalQuery.parse({})),
     },
     {
@@ -432,6 +471,22 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
       run: (q) => roomStats(q, p.school, StatsQuery.parse(month)),
     },
     {
+      name: '使用统计明细：院系，第 1 页',
+      run: (q) => roomStatsPage(q, p.department, StatsQuery.parse(dashboardRoomPage(f.today, 1))),
+    },
+    {
+      name: '使用统计明细：校级，第 2 页',
+      run: (q) => roomStatsPage(q, p.school, StatsQuery.parse(dashboardRoomPage(f.today, 2))),
+    },
+    {
+      name: '使用统计概览：院系，近 30 天',
+      run: (q) => statsOverview(q, p.department, overviewQuery),
+    },
+    {
+      name: '使用统计概览：校级，近 30 天',
+      run: (q) => statsOverview(q, p.school, overviewQuery),
+    },
+    {
       name: '评价管理：校级',
       run: (q) => adminReviews(q, p.school, AdminReviewQuery.parse({})),
     },
@@ -446,24 +501,11 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
     },
     {
       name: '预约助手：查找（不含语言模型）',
-      run: (q) =>
-        // The candidates the model reads (12), ranked by a keyword in the descriptions.
-        findOptions(
-          q,
-          ctx,
-          p.student,
-          {
-            day: f.weekday,
-            attendees: 30,
-            earliest: 780,
-            latest: 1080,
-            duration: null,
-            tags: [f.projector],
-            campus: null,
-            keywords: ['安静'],
-          },
-          12,
-        ),
+      run: (q) => findOptions(q, ctx, p.student, assistantQuery, 12),
+    },
+    {
+      name: '预约助手：按“教室”查找资源（不含语言模型）',
+      run: (q) => findOptions(q, ctx, p.student, { ...assistantQuery, resource: '教室' }, 12),
     },
   ];
 }
@@ -484,7 +526,7 @@ async function probePlans(db: Database, ctx: AppContext, f: Fixtures): Promise<u
   );
   say('| --- | ---: | ---: | ---: | ---: | --- |');
   for (const s of scenarios(ctx, f)) {
-    const probe = new Explaining(db.pool, big);
+    const probe = new Explaining(db, big);
     await s.run(probe);
     const walls: number[] = [];
     for (let i = 0; i < 5; i++) {
@@ -669,13 +711,23 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
     school: await signIn(db, p.school),
   };
   const month = `from=${addDays(f.today, -30)}&to=${f.today}`;
+  const overviewPath = `/admin/stats/overview?${new URLSearchParams(dashboardRange(f.today)).toString()}`;
+  const roomPagePath = (page: number) =>
+    `/admin/stats/rooms?${new URLSearchParams(dashboardRoomPage(f.today, page)).toString()}`;
   const previewRows = Array.from({ length: 10 }, (_, i) => ({
     roomId: f.studyRoom,
     day: addDays(f.today, 1 + i),
     start: 600,
     end: 660,
   }));
-  const endpoints: { name: string; session: Session; call: Call; mix: number }[] = [
+  const endpoints: {
+    name: string;
+    session: Session;
+    call: Call;
+    mix: number;
+    /** The whole school's statistics: measured with fewer requests, outside the mix. */
+    heavy?: boolean;
+  }[] = [
     {
       name: 'GET /auth/session',
       session: as.student,
@@ -695,7 +747,7 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
       mix: 6,
     },
     {
-      name: 'GET /rooms（校区 + 座位 + 设备）',
+      name: 'GET /rooms（校区 + 人数 + 配套设施）',
       session: as.student,
       call: {
         method: 'GET',
@@ -750,7 +802,7 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
       mix: 8,
     },
     {
-      name: 'GET /admin/approvals（房间管理员）',
+      name: 'GET /admin/approvals（资源管理员）',
       session: as.manager,
       call: { method: 'GET', path: '/admin/approvals' },
       mix: 4,
@@ -783,13 +835,40 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
       name: 'GET /admin/stats（院系，近 30 天）',
       session: as.department,
       call: { method: 'GET', path: `/admin/stats?${month}` },
-      mix: 1,
+      mix: 0,
     },
     {
       name: 'GET /admin/stats（校级，近 30 天）',
       session: as.school,
       call: { method: 'GET', path: `/admin/stats?${month}` },
       mix: 0,
+      heavy: true,
+    },
+    {
+      name: 'GET /admin/stats/rooms（院系，第 1 页）',
+      session: as.department,
+      call: { method: 'GET', path: roomPagePath(1) },
+      mix: 1,
+    },
+    {
+      name: 'GET /admin/stats/rooms（校级，第 2 页）',
+      session: as.school,
+      call: { method: 'GET', path: roomPagePath(2) },
+      mix: 0,
+      heavy: true,
+    },
+    {
+      name: 'GET /admin/stats/overview（院系，近 30 天）',
+      session: as.department,
+      call: { method: 'GET', path: overviewPath },
+      mix: 1,
+    },
+    {
+      name: 'GET /admin/stats/overview（校级，近 30 天）',
+      session: as.school,
+      call: { method: 'GET', path: overviewPath },
+      mix: 0,
+      heavy: true,
     },
     {
       name: 'GET /admin/reviews（校级）',
@@ -829,8 +908,7 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
       );
     for (const e of endpoints) {
       await load(() => e, 20, Math.min(4, CONCURRENCY));
-      const heavy = e.name.includes('stats（校级');
-      const timing = await load(() => e, heavy ? schoolStatsRequests : REQUESTS, CONCURRENCY);
+      const timing = await load(() => e, e.heavy ? schoolStatsRequests : REQUESTS, CONCURRENCY);
       results.push({ name: e.name, timing });
       row(e.name, timing);
       if (timing.firstError) say(`  首个错误：${timing.firstError}`);
@@ -922,7 +1000,7 @@ async function main(): Promise<void> {
   say(`# 容量抽查 ${new Date().toISOString()}`);
   say('');
   say(
-    `造数参数为 ${SIZE.rooms.toLocaleString('en')} 间房、${SIZE.users.toLocaleString('en')} 名普通用户和最多 ${SIZE.bookings.toLocaleString('en')} 场预约（相对造数日期过去 150 天至未来 35 天）。数据库为 ${databaseName}。`,
+    `造数参数为 ${SIZE.rooms.toLocaleString('en')} 项资源、${SIZE.users.toLocaleString('en')} 名普通用户和最多 ${SIZE.bookings.toLocaleString('en')} 场预约（相对造数日期过去 150 天至未来 35 天）。数据库为 ${databaseName}。`,
   );
   if (WORKER_BACKLOG) say(`本轮为过期待审和爽约扫描各准备最多 ${WORKER_BACKLOG} 场积压。`);
   if (!args.reuse) await fill(today);

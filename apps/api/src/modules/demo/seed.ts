@@ -418,8 +418,8 @@ export async function seedDemo(ctx: AppContext): Promise<DemoSummary> {
       or exists (select 1 from time_templates) as busy`);
   if (busy?.busy) {
     throw new DemoSeedError(
-      '数据库中已有房间、作息模板或预约，演示数据只能灌入空库 ' +
-        '(the database already has rooms, templates or bookings; demo data needs an empty one)',
+      '数据库中已有资源、作息模板或预约，演示数据只能灌入空库 ' +
+        '(the database already has resources, templates or bookings; demo data needs an empty one)',
     );
   }
   const random = prng(20261207);

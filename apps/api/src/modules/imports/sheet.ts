@@ -49,6 +49,22 @@ export function headerKey(header: string): string {
     .toLowerCase();
 }
 
+// The previously downloaded English import template used the report's display-name label.
+// Recognize that complete template only. In edited sheets "name" is the writable column.
+const legacyRoomTemplate = [
+  'Resource code',
+  'Resource name',
+  'name_en',
+  'campus',
+  'Location',
+  'department',
+  'floor',
+  'capacity',
+  'description',
+  'tags',
+  'template',
+].map(headerKey);
+
 /** Undoes the spreadsheet formula guard added on export ('=…). */
 function cellValue(raw: string | undefined): string {
   const s = raw ?? '';
@@ -89,10 +105,28 @@ export function readSheet<K extends ImportKind>(
   const columns: C[] = [];
   const ignored: string[] = [];
   const problems: ImportIssue[] = [];
-  header.cells.forEach((cell, i) => {
-    const column = lookup.get(headerKey(cell));
+  const keys = new Set(header.cells.map(headerKey));
+  // In Chinese booking exports 人数 is the attendance for one booking. Ordinary
+  // resource lists also use that header for capacity. Look for booking-specific
+  // columns or the session's date and time columns, even in a reordered export.
+  if (
+    kind === 'rooms' &&
+    (['预约编号', '申请人', '签到', '处理原因', '处理说明', '申请时间', '处理时间'].some((key) =>
+      keys.has(key),
+    ) ||
+      ['日期', '开始', '结束'].every((key) => keys.has(key)))
+  ) {
+    lookup.delete('人数');
+  }
+  const legacyTemplate =
+    kind === 'rooms' &&
+    header.cells.length === legacyRoomTemplate.length &&
+    legacyRoomTemplate.every((key) => keys.has(key));
+  header.cells.forEach((label, i) => {
+    const key = headerKey(label);
+    const column = lookup.get(legacyTemplate && key === 'resourcename' ? 'name' : key);
     if (!column) {
-      if (cell) ignored.push(cell);
+      if (label) ignored.push(label);
     } else if (index.has(column)) {
       problems.push(issue('DUPLICATE_COLUMN', column));
     } else {

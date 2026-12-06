@@ -146,7 +146,7 @@ describe('mail digests', () => {
     const digest = await digestOf(student.userId);
     expect(digest).toMatchObject({ status: 'sent', attempts: 1 });
     const [mail] = mailTo(student.userId);
-    expect(mail?.subject).toBe('【空间预约系统】你有 2 条新通知');
+    expect(mail?.subject).toBe('【校园资源预约系统】你有 2 条新通知');
     expect(mail?.headers.get('message-id')).toBe(`<${digest.id}@rooms.test>`);
     expect(mail?.headers.get('auto-submitted')).toBe('auto-generated');
     expect(mail?.envelope.from).toBe('rooms@rooms.test');
@@ -157,7 +157,7 @@ describe('mail digests', () => {
     expect(text).toContain('说明：<b>设备维修</b>');
     expect(text).toMatch(/2026年12月8日（周二） 08:00–09:30 · R\d+-[\w-]+ 测试房间\d+/);
     expect(text).toContain('2026年12月9日（周三） 08:00–09:30');
-    expect(text).toContain('打开空间预约系统：https://rooms.test/rooms/notifications');
+    expect(text).toContain('打开校园资源预约系统：https://rooms.test/rooms/notifications');
     expect(text).not.toContain('原因：'); // a manager's decision needs no reason line
     const html = mail?.html ?? '';
     expect(html).toContain('李&lt;同学&gt;，你好：');
@@ -169,7 +169,7 @@ describe('mail digests', () => {
     await advance(540);
     expect(await drain()).toMatchObject({ sent: 1 });
     const [review] = mailTo(manager.userId);
-    expect(review?.subject).toBe('【空间预约系统】有新的预约待审批');
+    expect(review?.subject).toBe('【校园资源预约系统】有新的预约待审批');
     expect(review?.text).toContain('共 2 个新场次等待你审批。');
   });
 
@@ -197,7 +197,7 @@ describe('mail digests', () => {
     });
     expect(mailTo(subdomain)).toHaveLength(1);
     const [mail] = mailTo(english);
-    expect(mail?.subject).toBe('[Space Booking] Booking approved');
+    expect(mail?.subject).toBe('[Campus Resource Booking] Booking approved');
     expect(mail?.text).toContain('Hello 王小明,');
     expect(mail?.text).toContain('Tue, Dec 8, 2026 08:00–09:30 · JX-101 Seminar Room 101');
   });
@@ -291,8 +291,8 @@ describe('mail digests', () => {
     await advance(61);
     expect(await drain()).toMatchObject({ sent: 1 });
     expect(mailTo(id).map((m) => m.subject)).toEqual([
-      '【空间预约系统】预约已批准',
-      '【空间预约系统】预约未通过',
+      '【校园资源预约系统】预约已批准',
+      '【校园资源预约系统】预约未通过',
     ]);
   });
 
@@ -476,7 +476,7 @@ describe('system status', () => {
     const status = res.json<SystemStatus>();
     expect(status.mail).toMatchObject({
       enabled: true,
-      from: '空间预约系统 <rooms@rooms.test>',
+      from: '校园资源预约系统 <rooms@rooms.test>',
       recipientDomains: ['example.edu'],
     });
     expect(status.mail.counts.failed).toBeGreaterThanOrEqual(1);
@@ -508,7 +508,7 @@ describe('system status', () => {
     expect(res.statusCode, res.body).toBe(200);
     expect(res.json()).toEqual({ to: `${w.school.username}@example.edu` });
     const [mail] = smtp.received;
-    expect(mail?.subject).toBe('【空间预约系统】测试邮件');
+    expect(mail?.subject).toBe('【校园资源预约系统】测试邮件');
     expect(mail?.text).toContain('发送人：校管理员');
 
     const outside = await w.school.client.post(`${API}/admin/system/mail/test`, {

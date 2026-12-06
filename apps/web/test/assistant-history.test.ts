@@ -36,6 +36,7 @@ describe('historyTurn', () => {
         duration: 120,
         tags: [ref('projector'), ref('video')],
         campus: ref('main'),
+        resource: '教室',
         keywords: ['安静'],
       },
       options: [option('A-101', 780, 900), option('B-2', 840, 960)],
@@ -52,6 +53,7 @@ describe('historyTurn', () => {
         duration: 120,
         tags: ['projector', 'video'],
         campus: 'main',
+        resource: '教室',
         keywords: ['安静'],
       },
       shown: [
@@ -83,6 +85,12 @@ describe('historyTurn', () => {
     expect(turn).toMatchObject({ role: 'search', shown: [] });
     expect(turn).not.toHaveProperty('note');
     expect(AssistantTurn.safeParse(turn).success).toBe(true);
+    const unconfirmed = historyTurn({ ...reply, unconfirmed: true }, 'Could not confirm a match.');
+    expect(unconfirmed).toMatchObject({
+      role: 'search',
+      shown: [],
+      note: 'Could not confirm a match.',
+    });
   });
 
   it("repeats the model's question, or the fallback the person saw instead", () => {

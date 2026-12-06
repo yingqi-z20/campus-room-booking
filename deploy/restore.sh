@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 空间预约系统 · 恢复与恢复演练
+# 校园资源预约系统 · 恢复与恢复演练
 #
 #   ./restore.sh --drill backups/YYYYMMDD-HHMMSS    演练：在本次新建的临时库核对每张表的行数，
 #                                                     核对封面和相册的大小图文件，然后删除临时库

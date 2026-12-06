@@ -26,6 +26,7 @@ export interface TxOptions {
   /** Whole-transaction retries on deadlock / serialization failure. Default 2. */
   retries?: number;
   readOnly?: boolean;
+  isolation?: 'read committed' | 'repeatable read';
 }
 
 export interface Queryable {
@@ -56,15 +57,31 @@ export class Tx implements Queryable {
    * example with Promise.all) are queued here in call order.
    */
   private queue: Promise<unknown> = Promise.resolve();
+  private closed = false;
 
   private run<T extends object>(q: SQL): Promise<pg.QueryResult<T>> {
     const query = compile(q);
-    const next = this.queue.then(
-      () => this.client.query<T>(query),
-      () => this.client.query<T>(query),
-    );
-    this.queue = next.catch(() => undefined);
-    return next;
+    const next = this.queue.then(async () => {
+      if (this.closed) throw new Error('Transaction has ended');
+      try {
+        return await this.client.query<T>(query);
+      } catch (err) {
+        // Already queued statements inherit this failure. Calls made after the error
+        // (e.g. ROLLBACK TO SAVEPOINT) can run as soon as those statements have settled.
+        this.queue = this.queue.catch(() => undefined);
+        throw err;
+      }
+    });
+    this.queue = next;
+    return next.finally(() => {
+      if (this.queue === next) this.queue = Promise.resolve();
+    });
+  }
+
+  /** Stop dispatching queries and wait for any statement already on the connection. */
+  async finish(): Promise<void> {
+    this.closed = true;
+    await this.queue;
   }
 
   async query<T extends object>(q: SQL): Promise<T[]> {
@@ -153,30 +170,40 @@ export class Database implements Queryable {
     return (await this.query<T>(q))[0];
   }
 
+  /** All queries in this read share one committed version of the data. */
+  readSnapshot<T>(read: (q: Queryable) => Promise<T>): Promise<T> {
+    return this.tx(read, { readOnly: true, isolation: 'repeatable read' });
+  }
+
   /**
-   * Runs `fn` in a READ COMMITTED transaction with lock and statement timeouts.
+   * Runs `fn` in a transaction (READ COMMITTED by default) with lock and statement timeouts.
    * Deadlocks are retried as a whole (so `fn` must not keep state across attempts).
    */
   async tx<T>(fn: (tx: Tx) => Promise<T>, options: TxOptions = {}): Promise<T> {
     const lockTimeout = options.lockTimeoutMs ?? 3_000;
     const statementTimeout = options.statementTimeoutMs ?? 30_000;
     const retries = options.retries ?? 2;
+    const isolation =
+      options.isolation === 'repeatable read' ? 'REPEATABLE READ' : 'READ COMMITTED';
     for (let attempt = 0; ; attempt++) {
       const client = await this.pool.connect();
       let discard = false;
       const tx = new Tx(client);
+      let result: T;
+      let command: string;
       try {
         await client.query(
-          `BEGIN ISOLATION LEVEL READ COMMITTED${options.readOnly ? ' READ ONLY' : ''};` +
+          `BEGIN ISOLATION LEVEL ${isolation}${options.readOnly ? ' READ ONLY' : ''};` +
             `SET LOCAL lock_timeout = ${Math.round(lockTimeout)};` +
             `SET LOCAL statement_timeout = ${Math.round(statementTimeout)}`,
         );
-        const result = await fn(tx);
-        await client.query('COMMIT');
-        client.release();
-        tx.runAfterCommit(this.log);
-        return result;
+        result = await fn(tx);
+        await tx.finish();
+        command = (await client.query('COMMIT')).command;
       } catch (err) {
+        // Promise.all can reject while other branches still have queued work.
+        // Keep the original error for retry and error mapping.
+        await tx.finish().catch(() => undefined);
         try {
           await client.query('ROLLBACK');
         } catch {
@@ -199,6 +226,11 @@ export class Database implements Queryable {
           this.stats.busy++;
         throw mapped;
       }
+      client.release();
+      // PostgreSQL replies to COMMIT with ROLLBACK if the callback swallowed a statement error.
+      if (command !== 'COMMIT') throw new Error(`Transaction failed to commit (${command})`);
+      tx.runAfterCommit(this.log);
+      return result;
     }
   }
 
