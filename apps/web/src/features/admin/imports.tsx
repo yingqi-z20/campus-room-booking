@@ -128,7 +128,8 @@ function PrepareCard({ kind }: { kind: ImportKind }) {
   const rule = (column: string) => {
     if (column === 'code') return t('imports.ruleRoomCode');
     if (column === 'username') return t('imports.always');
-    if (column === 'name') return t('imports.onCreate');
+    if (column === 'name')
+      return kind === 'rooms' ? t('imports.ruleRoomName') : t('imports.onCreate');
     if (kind === 'users')
       return column === 'department' ? t('imports.ruleDepartment') : t('imports.optional');
     switch (column) {

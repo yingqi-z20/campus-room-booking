@@ -34,6 +34,12 @@ export function TrendChart({
   const hours = useHours();
   const [active, setActive] = useState<number | null>(null);
   const bars = useRef<HTMLDivElement>(null);
+  const period = `${points[0]?.from ?? ''}/${points.at(-1)?.to ?? ''}`;
+  const [previousPeriod, setPreviousPeriod] = useState(period);
+  if (previousPeriod !== period) {
+    setPreviousPeriod(period);
+    setActive(null);
+  }
 
   const shares = points.map(utilizationOf);
   const peak = shares.reduce<number | null>(
@@ -50,8 +56,9 @@ export function TrendChart({
       ? format.shortDay(p.from)
       : t('stats.weekRange', { from: format.monthDay(p.from), to: format.monthDay(p.to) });
 
-  const shown = active ?? peak;
-  const point = shown === null ? undefined : points[shown];
+  // An approved session can be kept when its opening hours are removed.
+  const shown = active ?? peak ?? points.findIndex((p) => p.approved > 0);
+  const point = points[shown];
 
   const indexAt = (e: PointerEvent<HTMLDivElement>) => {
     const rect = bars.current?.getBoundingClientRect();
@@ -61,7 +68,7 @@ export function TrendChart({
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const last = points.length - 1;
-    const from = active ?? peak ?? -1;
+    const from = shown;
     const next =
       e.key === 'ArrowRight'
         ? Math.min(last, from + 1)
@@ -104,10 +111,12 @@ export function TrendChart({
   return (
     <div>
       <p aria-live="polite" className="min-h-10 text-sm text-muted">
-        {point && shown !== null ? (
+        {point ? (
           <>
             <span className="font-medium text-ink">
-              {active === null ? t('stats.trendPeak', { when: when(point) }) : when(point)}
+              {active === null && peak !== null
+                ? t('stats.trendPeak', { when: when(point) })
+                : when(point)}
             </span>
             <br />
             {point.openMinutes > 0

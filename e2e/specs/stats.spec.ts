@@ -22,6 +22,33 @@ async function utilizations(rows: Locator): Promise<(number | null)[]> {
   });
 }
 
+test('distinguishes locations with the same name across campuses', async ({
+  db,
+  page,
+  signIn,
+  phone,
+}) => {
+  const east = await db.one<{ id: string; name: string }>(
+    "select id, name from buildings where code = 'kj'",
+  );
+  try {
+    await db.rows(
+      "update buildings set name = (select name from buildings where code = 'jx') where id = $1",
+      [east.id],
+    );
+    await signIn('demo.admin');
+    await page.goto('admin/stats');
+    const groups = card(page, '院系与地点');
+    await groups.getByRole('radio', { name: '地点' }).click();
+    const locations = rowsOf(groups, phone, '地点');
+    for (const label of ['教学楼 · jx', '教学楼 · kj', '图书馆']) {
+      await expect(locations.getByText(label, { exact: true })).toBeVisible();
+    }
+  } finally {
+    await db.rows('update buildings set name = $1 where id = $2', [east.name, east.id]);
+  }
+});
+
 test('shows a school administrator the whole picture', async ({ page, signIn, phone }) => {
   await signIn('demo.admin');
   await page.goto('admin/stats');
@@ -117,4 +144,32 @@ test('shows a room manager their own rooms only', async ({ page, signIn, phone }
   await expect(rowsOf(card(page, '资源明细'), phone, '资源明细')).toHaveCount(2);
   await expectNoOverflow(page);
   await snap(page, 'stats-manager');
+});
+
+test('changing the period resets the selected day and keeps the trend table open', async ({
+  page,
+  signIn,
+  phone,
+}) => {
+  await signIn('demo.admin');
+  await page.goto('admin/stats');
+  const trend = card(page, '趋势');
+  const readout = trend.locator('[aria-live=polite]');
+  const chart = trend.getByRole('group', { name: '趋势图，可用左右方向键逐个查看' });
+  await expect(readout).toContainText('使用率最高');
+  await trend.locator('summary').click();
+  const table = trend.getByRole('table');
+  await expect(table.locator('tbody tr')).toHaveCount(30);
+  if (phone) {
+    const width = await chart.evaluate((el) => el.clientWidth);
+    await chart.tap({ position: { x: width - 2, y: 30 } });
+  } else {
+    await chart.focus();
+    await page.keyboard.press('End');
+  }
+  await expect(readout).not.toContainText('使用率最高');
+  await expect(readout).toContainText('已批准');
+  await page.getByLabel('统计期间').selectOption('d7');
+  await expect(readout).toContainText('使用率最高');
+  await expect(table.locator('tbody tr')).toHaveCount(7);
 });

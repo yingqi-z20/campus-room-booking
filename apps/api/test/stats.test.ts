@@ -1,5 +1,11 @@
-import type { GroupStats, StatsOverview, StatsResponse } from '@rooms/shared/contracts';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import type {
+  GroupStats,
+  RoomStatsPage,
+  StatsOverview,
+  StatsResponse,
+} from '@rooms/shared/contracts';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { dialect, Tx } from '../src/db/client.ts';
 import { scanNoShows } from '../src/modules/attendance/service.ts';
 import { trendBuckets } from '../src/modules/stats/service.ts';
 import { API, errorCode, signIn, type SignedIn, type TestApp } from './support/app.ts';
@@ -367,5 +373,40 @@ describe('statistics overview', () => {
     expect(await order('sort=utilization&pageSize=1&page=2')).toEqual([some]);
     const bad = await manager.client.get(`${API}/admin/stats?${WEEK}&sort=popularity`);
     expect(errorCode(bad)).toBe('VALIDATION_FAILED');
+  });
+
+  it('computes catalog-ordered details for the requested page only', async () => {
+    const { ids } = await rooms(['PAGE-A', 'PAGE-B', 'PAGE-C']);
+    const [first = '', second = '', last = ''] = ids;
+    const manager = await signIn(t, { grants: [first, second, last] });
+    await approved(await signIn(t), [{ roomId: last, day: '2026-12-08', start: 480, end: 570 }]);
+    const load = async (query: string) => {
+      const res = await manager.client.get(`${API}/admin/stats/rooms?${WEEK}&pageSize=1&${query}`);
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json<RoomStatsPage>();
+    };
+
+    const reads = vi.spyOn(Tx.prototype, 'query');
+    try {
+      expect(await load('page=2')).toMatchObject({
+        items: [{ room: { id: second }, openMinutes: 1800 }],
+        page: 2,
+        pageSize: 1,
+        total: 3,
+      });
+      // Only the resource on this page is passed to the booking and opening-hours queries.
+      const args = reads.mock.calls.flatMap(([query]) => dialect.sqlToQuery(query).params.flat());
+      expect(args).toContain(second);
+      expect(args).not.toContain(first);
+      expect(args).not.toContain(last);
+    } finally {
+      reads.mockRestore();
+    }
+    expect(await load('sort=room&order=desc')).toMatchObject({ items: [{ room: { id: last } }] });
+    expect(await load('page=4')).toMatchObject({ items: [], total: 3 });
+    expect(await load('sort=approved')).toMatchObject({
+      items: [{ room: { id: last }, bookings: { approved: 1 } }],
+      total: 3,
+    });
   });
 });

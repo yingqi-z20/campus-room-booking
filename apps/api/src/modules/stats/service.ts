@@ -15,6 +15,7 @@ import {
   type HourCell,
   type NamedRef,
   type RoomStats,
+  type RoomStatsPage,
   type SortOrder,
   type StatsFilter,
   type StatsOverview,
@@ -23,11 +24,12 @@ import {
 } from '@rooms/shared/contracts';
 import type { SQL } from 'drizzle-orm';
 import type { z } from 'zod';
-import { sql, type Queryable } from '../../db/client.ts';
+import { sql, type Database, type Queryable } from '../../db/client.ts';
 import { roomPredicate } from '../access/access.ts';
 import { dayRange } from '../bookings/queries.ts';
 import { loadScheduleBook } from '../schedule/book.ts';
 import { visibleReview } from '../reviews/visible.ts';
+import { STATS_CSV_HEADER } from './csv-headers.ts';
 
 type Filter = z.output<typeof StatsFilter>;
 
@@ -79,11 +81,10 @@ function roomWhere(viewerId: string, f: Filter): SQL {
   return sql.join(parts, sql` and `);
 }
 
-const ROOM_SELECT = sql`
-  select r.id, r.code, r.name, r.name_en, r.enabled,
-         json_build_object('id', d.id, 'code', d.code, 'name', d.name, 'nameEn', d.name_en)
-           as department
-  from rooms r join departments d on d.id = r.department_id`;
+const ROOM_FIELDS = sql`r.id, r.code, r.name, r.name_en, r.enabled,
+  json_build_object('id', d.id, 'code', d.code, 'name', d.name, 'nameEn', d.name_en) as department`;
+const ROOM_FROM = sql`from rooms r join departments d on d.id = r.department_id`;
+const ROOM_SELECT = sql`select ${ROOM_FIELDS} ${ROOM_FROM}`;
 const ROOM_ORDER = sql`order by d.sort, d.code, r.code, r.id`;
 
 /** A day, or a campus week cut to the period. */
@@ -346,16 +347,18 @@ function sortRooms(items: RoomStats[], sort: StatsSort, order: SortOrder): RoomS
   });
 }
 
-/** Usage statistics of the rooms the viewer manages: one page of rooms plus totals. */
-export async function roomStats(
-  q: Queryable,
-  viewerId: string,
-  query: Filter & { page: number; pageSize: number; sort?: StatsSort; order?: SortOrder },
-) {
+type RoomStatsQuery = Filter & {
+  page: number;
+  pageSize: number;
+  sort?: StatsSort;
+  order?: SortOrder;
+};
+
+/** All matching figures are needed for totals or for ordering by a figure before paging. */
+async function rankedPage(q: Queryable, viewerId: string, query: RoomStatsQuery) {
   const all = await q.query<RoomRow>(
     sql`${ROOM_SELECT} where ${roomWhere(viewerId, query)} ${ROOM_ORDER}`,
   );
-  // Every room's figures: the totals cover them all, and sorting needs them.
   const parts = await partsOf(
     q,
     all.map((r) => r.id),
@@ -368,15 +371,63 @@ export async function roomStats(
     query.order ?? defaultOrder(sort),
   );
   const start = (query.page - 1) * query.pageSize;
+  return { items: items.slice(start, start + query.pageSize), total: all.length, parts };
+}
+
+/** The original stats response includes totals across every page. */
+export async function roomStats(q: Queryable, viewerId: string, query: RoomStatsQuery) {
+  const { items, total, parts } = await rankedPage(q, viewerId, query);
   return {
-    items: items.slice(start, start + query.pageSize),
-    total: all.length,
+    items,
+    total,
     page: query.page,
     pageSize: query.pageSize,
     from: query.from,
     to: query.to,
     totals: toFigures(parts.values()),
   };
+}
+
+/** The dashboard already has totals. In catalog order, paginate before loading any schedules. */
+export function roomStatsPage(
+  db: Pick<Database, 'readSnapshot'>,
+  viewerId: string,
+  query: RoomStatsQuery,
+): Promise<RoomStatsPage> {
+  return db.readSnapshot((q) => readRoomStatsPage(q, viewerId, query));
+}
+
+async function readRoomStatsPage(
+  q: Queryable,
+  viewerId: string,
+  query: RoomStatsQuery,
+): Promise<RoomStatsPage> {
+  const { page, pageSize, sort = 'room' } = query;
+  if (sort !== 'room') {
+    const { items, total } = await rankedPage(q, viewerId, query);
+    return { items, total, page, pageSize };
+  }
+  const offset = (page - 1) * pageSize;
+  const from = sql`${ROOM_FROM} where ${roomWhere(viewerId, query)}`;
+  const order =
+    query.order === 'desc'
+      ? sql`order by d.sort desc, d.code desc, r.code desc, r.id desc`
+      : ROOM_ORDER;
+  const rows = await q.query<RoomRow & { total: number }>(sql`
+    select ${ROOM_FIELDS}, count(*) over () as total ${from} ${order}
+    limit ${pageSize} offset ${offset}`);
+  let total = rows[0]?.total ?? 0;
+  if (!rows.length && offset > 0) {
+    const count = await q.one<{ total: number }>(sql`select count(*) as total ${from}`);
+    total = count?.total ?? 0;
+  }
+  const parts = await figures(
+    q,
+    rows.map((r) => r.id),
+    query,
+  );
+  const items = rows.map((r) => toRoomStats(r, parts.get(r.id) ?? NO_PART));
+  return { items, total, page, pageSize };
 }
 
 /** Departments or buildings by id, in catalog order. */
@@ -417,11 +468,15 @@ function groupsOf(
  * Charts of the rooms the viewer manages: the totals, how they evolve over the period, by
  * weekday and hour, by department and building, and who books them.
  */
-export async function statsOverview(
-  q: Queryable,
+export function statsOverview(
+  db: Pick<Database, 'readSnapshot'>,
   viewerId: string,
   f: Filter,
 ): Promise<StatsOverview> {
+  return db.readSnapshot((q) => readOverview(q, viewerId, f));
+}
+
+async function readOverview(q: Queryable, viewerId: string, f: Filter): Promise<StatsOverview> {
   const rooms = await q.query<{ id: string; department_id: string; building_id: string }>(
     sql`select r.id, r.department_id, r.building_id from rooms r where ${roomWhere(viewerId, f)}`,
   );
@@ -431,9 +486,7 @@ export async function statsOverview(
   const spread = newSpread(dates, buckets);
   const parts = await partsOf(q, ids, f, spread);
 
-  // Requests by day and by the applicant's department, once for all the rooms: the result
-  // is small whatever their number. Run after `figures`, so a request holds no more
-  // connections at a time than the room list does.
+  // Count requests by day and applicant department in the same snapshot as the room figures.
   const days = sql.join(dayRange(f.from, f.to), sql` and `);
   const requests =
     ids.length === 0
@@ -539,55 +592,6 @@ export async function statsOverview(
   };
 }
 
-const HEADER: Record<'zh-CN' | 'en', string[]> = {
-  'zh-CN': [
-    '资源编号',
-    '资源名称',
-    '院系',
-    '状态',
-    '申请场次',
-    '待审批',
-    '已批准',
-    '未通过',
-    '本人撤销',
-    '被撤销',
-    '已失效',
-    '开放分钟',
-    '已批准分钟',
-    '使用率',
-    '已签到',
-    '爽约',
-    '免签',
-    '平均审批小时',
-    '平均等待小时',
-    '平均评分',
-    '评价数',
-  ],
-  en: [
-    'Resource code',
-    'Resource name',
-    'Department',
-    'Status',
-    'Requests',
-    'Pending',
-    'Approved',
-    'Rejected',
-    'Cancelled',
-    'Revoked',
-    'Expired',
-    'Open minutes',
-    'Approved minutes',
-    'Utilization',
-    'Checked in',
-    'No-shows',
-    'Excused',
-    'Mean decision hours',
-    'Mean waiting hours',
-    'Mean rating',
-    'Reviews',
-  ],
-};
-
 /** All matching rooms as CSV rows (header first), in the reader's language. */
 export async function statsCsvRows(
   q: Queryable,
@@ -598,7 +602,7 @@ export async function statsCsvRows(
   const rooms = await q.query<RoomRow>(
     sql`${ROOM_SELECT} where ${roomWhere(viewerId, f)} ${ROOM_ORDER}`,
   );
-  const rows: CsvValue[][] = [HEADER[locale]];
+  const rows: CsvValue[][] = [STATS_CSV_HEADER[locale]];
   const en = locale === 'en';
   for (let i = 0; i < rooms.length; i += CHUNK) {
     const chunk = rooms.slice(i, i + CHUNK);

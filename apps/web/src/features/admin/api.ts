@@ -12,10 +12,10 @@ import type {
   ItemResults,
   MailTestRequest,
   ModerateRequest,
+  RoomStatsPage,
   SettingsPatch,
   SettingsResponse,
   StatsOverview,
-  StatsResponse,
   SystemStatus,
   TermInput,
 } from '@rooms/shared/contracts';
@@ -114,10 +114,10 @@ export function useModerateReview() {
   });
 }
 
-export function useAdminStats(q: Query) {
+export function useRoomStatsPage(q: Query) {
   return useQuery({
-    queryKey: [...adminKeys.stats, q],
-    queryFn: ({ signal }) => api.get<StatsResponse>('/admin/stats', q, signal),
+    queryKey: [...adminKeys.stats, 'rooms', q],
+    queryFn: ({ signal }) => api.get<RoomStatsPage>('/admin/stats/rooms', q, signal),
     placeholderData: keepPreviousData,
   });
 }

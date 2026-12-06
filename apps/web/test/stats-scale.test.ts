@@ -94,7 +94,14 @@ describe('statistics room order', () => {
     for (const choice of SORT_CHOICES) {
       expect(choiceOf(sortOf(paramsOf(sortParams(choice))))).toBe(choice);
     }
-    // An order the menu lacks shows as the first entry.
-    expect(choiceOf({ sort: 'room', order: 'desc' })).toBe(SORT_CHOICES[0]);
+  });
+
+  it('uses the same menu choice for the data and the control on unsupported sort URLs', () => {
+    for (const sort of ['room', 'requests', 'approved', 'decision', 'noShow'] as const) {
+      const order = sort === 'room' ? 'desc' : 'asc';
+      const parsed = sortOf(paramsOf({ sort, order }));
+      expect(parsed).toEqual({ sort, order: sort === 'room' ? 'asc' : 'desc' });
+      expect(choiceOf(parsed)).toMatchObject(parsed);
+    }
   });
 });

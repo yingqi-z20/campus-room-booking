@@ -1,6 +1,7 @@
-import { clock, zonedClock, type CsvValue, type Locale } from '@rooms/shared';
+import { clock, zonedClock, type CsvValue } from '@rooms/shared';
 import {
   AdminBookingsExportQuery,
+  RoomStatsPage,
   StatsExportQuery,
   StatsOverview,
   StatsOverviewQuery,
@@ -14,46 +15,8 @@ import { sendCsv } from '../../http/csv.ts';
 import { fileDownload } from '../../http/openapi.ts';
 import { requireAuth } from '../../http/request.ts';
 import { adminBookingsForExport } from '../bookings/queries.ts';
-import { roomStats, statsCsvRows, statsOverview } from './service.ts';
-
-const BOOKING_HEADER: Record<Locale, string[]> = {
-  'zh-CN': [
-    '预约编号',
-    '资源编号',
-    '资源名称',
-    '日期',
-    '开始',
-    '结束',
-    '状态',
-    '申请人',
-    '用户名',
-    '人数',
-    '用途',
-    '签到',
-    '处理原因',
-    '处理说明',
-    '申请时间',
-    '处理时间',
-  ],
-  en: [
-    'Booking ID',
-    'Resource code',
-    'Resource name',
-    'Date',
-    'Start',
-    'End',
-    'Status',
-    'Applicant',
-    'Username',
-    'Attendees',
-    'Purpose',
-    'Attendance',
-    'Reason',
-    'Note',
-    'Requested at',
-    'Decided at',
-  ],
-};
+import { BOOKING_CSV_HEADER } from './csv-headers.ts';
+import { roomStats, roomStatsPage, statsCsvRows, statsOverview } from './service.ts';
 
 export function statsRoutes(ctx: AppContext): FastifyPluginAsyncZod {
   const tz = ctx.config.campusTz;
@@ -67,6 +30,11 @@ export function statsRoutes(ctx: AppContext): FastifyPluginAsyncZod {
       '/admin/stats',
       { schema: { querystring: StatsQuery, response: { 200: StatsResponse } } },
       async (req) => roomStats(ctx.db, requireAuth(req).user.id, req.query),
+    );
+    app.get(
+      '/admin/stats/rooms',
+      { schema: { querystring: StatsQuery, response: { 200: RoomStatsPage } } },
+      async (req) => roomStatsPage(ctx.db, requireAuth(req).user.id, req.query),
     );
     app.get(
       '/admin/stats/overview',
@@ -89,7 +57,7 @@ export function statsRoutes(ctx: AppContext): FastifyPluginAsyncZod {
         const en = req.locale === 'en';
         const bookings = await adminBookingsForExport(ctx.db, requireAuth(req).user.id, req.query);
         const rows: CsvValue[][] = [
-          BOOKING_HEADER[req.locale],
+          BOOKING_CSV_HEADER[req.locale],
           ...bookings.map((b) => [
             b.id,
             b.room.code,

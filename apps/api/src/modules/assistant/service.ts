@@ -244,6 +244,8 @@ interface CandidateRoom {
   matches: number;
   /** The requested resource can be identified without the model's judgement. */
   fallback_match: boolean;
+  /** Target found in a name or code (2), only in a description (1), or neither (0). */
+  target_rank: number;
 }
 
 interface Found {
@@ -272,9 +274,21 @@ function fallbackMatch(query: AssistantQuery) {
   )`;
 }
 
+function targetRank(resource: AssistantQuery['resource']) {
+  if (!resource) return sql`0`;
+  const term = roomCodeKey(sql`${resource}::text`);
+  return sql`case
+    when strpos(${roomCodeKey(sql`r.code`)}, ${term}) > 0
+      or strpos(${roomCodeKey(sql`r.name`)}, ${term}) > 0
+      or strpos(${roomCodeKey(sql`r.name_en`)}, ${term}) > 0 then 2
+    when strpos(${roomCodeKey(sql`r.description`)}, ${term}) > 0
+      or strpos(${roomCodeKey(sql`r.description_en`)}, ${term}) > 0 then 1
+    else 0 end`;
+}
+
 /**
- * Bookable rows for one applicant, judged exactly like a booking preview. Exact names and
- * codes come first, followed by matches in names and descriptions.
+ * Bookable rows for one applicant, judged exactly like a booking preview. Rank the requested
+ * resource before additional preferences, both when choosing resources and when choosing times.
  */
 async function search(
   q: Queryable,
@@ -283,11 +297,11 @@ async function search(
   query: AssistantQuery,
 ): Promise<Found> {
   const tagIds = query.tags.map((t) => t.id);
-  const terms = query.resource ? [query.resource, ...query.keywords] : query.keywords;
-  const keywords = [...new Set(terms.map((k) => k.toLowerCase()))];
+  const keywords = [...new Set(query.keywords.map((k) => k.toLowerCase()))];
   const rooms = await q.query<CandidateRoom>(sql`
     select r.id, r.code, r.name, r.name_en, r.capacity, r.floor, r.description,
            r.description_en, ${fallbackMatch(query)} as fallback_match,
+           ${targetRank(query.resource)} as target_rank,
            json_build_object('id', c.id, 'code', c.code, 'name', c.name, 'nameEn', c.name_en)
              as campus,
            json_build_object('id', b.id, 'code', b.code, 'name', b.name, 'nameEn', b.name_en)
@@ -303,7 +317,8 @@ async function search(
     where r.enabled and r.capacity >= ${query.attendees}
       ${query.campus ? sql`and r.campus_id = ${query.campus.id}` : sql``}
       ${tagIds.length > 0 ? sql`and ${hasAllTags(tagIds)}` : sql``}
-    order by fallback_match desc, matches desc, r.capacity, c.sort, c.code, b.sort, b.code, r.code, r.id
+    order by fallback_match desc, target_rank desc, matches desc, r.capacity,
+             c.sort, c.code, b.sort, b.code, r.code, r.id
     limit ${MAX_CANDIDATE_ROOMS}`);
   const byId = new Map(rooms.map((r) => [r.id, r]));
   if (rooms.length === 0) return { open: [], rooms: byId };
@@ -325,10 +340,12 @@ async function search(
   const open = rows.flatMap((row) => evaluateRows([row], c)).filter((r) => r.class !== 'blocked');
   const order = new Map(rooms.map((r, i) => [r.id, i]));
   const confirmed = (id: string) => Number(byId.get(id)?.fallback_match ?? false);
+  const target = (id: string) => byId.get(id)?.target_rank ?? 0;
   const matches = (id: string) => byId.get(id)?.matches ?? 0;
   open.sort(
     (a, b) =>
       confirmed(b.roomId) - confirmed(a.roomId) ||
+      target(b.roomId) - target(a.roomId) ||
       matches(b.roomId) - matches(a.roomId) ||
       a.start - b.start ||
       (order.get(a.roomId) ?? 0) - (order.get(b.roomId) ?? 0),

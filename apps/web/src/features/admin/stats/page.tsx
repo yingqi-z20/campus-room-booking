@@ -1,6 +1,7 @@
 import { addDays, diffDays } from '@rooms/shared';
 import {
   MAX_STATS_DAYS,
+  STATS_ROOM_PAGE_SIZE,
   type ApplicantDepartment,
   type BookingStatus,
   type GroupStats,
@@ -24,7 +25,7 @@ import { Input, Segmented, Select } from '../../../ui/field.tsx';
 import { Card, EmptyState, ErrorState, Loading, PageHeader } from '../../../ui/layout.tsx';
 import { Pager } from '../../../ui/table.tsx';
 import { useCatalog } from '../../rooms/api.ts';
-import { useAdminStats, useStatsOverview, type Query } from '../api.ts';
+import { useRoomStatsPage, useStatsOverview, type Query } from '../api.ts';
 import { RoomCombobox } from '../room-combobox.tsx';
 import { BarList, type BarRow } from './bar-list.tsx';
 import { FigureTable, RoomName, Totals, useHours } from './figures.tsx';
@@ -33,7 +34,6 @@ import { foldRest, shareOf } from './scale.ts';
 import { choiceOf, SORT_CHOICES, sortOf, sortParams, type SortChoice } from './sort.ts';
 import { TrendChart } from './trend-chart.tsx';
 
-const PAGE_SIZE = 50;
 const PRESETS = [7, 30, 90] as const;
 const DEFAULT_DAYS = 30;
 const CONTROL = 'flex min-w-0 flex-col gap-1 text-xs text-muted';
@@ -287,7 +287,13 @@ export function StatsPage() {
           filter={filter}
           filtered={filtered}
           today={today}
-          rooms={{ ...filter, page, pageSize: PAGE_SIZE, sort: sort.sort, order: sort.order }}
+          rooms={{
+            ...filter,
+            page,
+            pageSize: STATS_ROOM_PAGE_SIZE,
+            sort: sort.sort,
+            order: sort.order,
+          }}
           page={page}
           sort={sort}
           onPage={(p) => patch({ page: p === 1 ? null : String(p) })}
@@ -440,12 +446,19 @@ function Groups({
   onDepartment: (id: string) => void;
 }) {
   const { t } = useI18n();
+  const format = useFormat();
   const [choice, setChoice] = useState<GroupBy>('department');
   const groupsOf = (by: GroupBy) =>
     by === 'department' ? overview.byDepartment : overview.byBuilding;
   const offered = (['department', 'building'] as const).filter((by) => groupsOf(by).length > 1);
   const by = offered.includes(choice) ? choice : (offered[0] ?? choice);
   const heading = by === 'department' ? t('admin.common.department') : t('admin.common.building');
+  const groups = groupsOf(by);
+  const nameCounts = new Map<string, number>();
+  for (const { group } of groups) {
+    const name = format.name(group);
+    nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+  }
   return (
     <Card
       title={t('stats.groups')}
@@ -469,16 +482,20 @@ function Groups({
       <FigureTable
         label={heading}
         headLabel={heading}
-        rows={groupsOf(by).map((g) => ({
-          key: g.group.id,
-          figures: g,
-          head: (
-            <GroupName
-              group={g}
-              onFilter={by === 'department' ? () => onDepartment(g.group.id) : undefined}
-            />
-          ),
-        }))}
+        rows={groups.map((g) => {
+          const name = format.name(g.group);
+          return {
+            key: g.group.id,
+            figures: g,
+            head: (
+              <GroupName
+                group={g}
+                name={nameCounts.get(name) === 1 ? name : `${name} · ${g.group.code}`}
+                onFilter={by === 'department' ? () => onDepartment(g.group.id) : undefined}
+              />
+            ),
+          };
+        })}
       />
     </Card>
   );
@@ -486,14 +503,14 @@ function Groups({
 
 function GroupName({
   group,
+  name,
   onFilter,
 }: {
   group: GroupStats;
+  name: string;
   onFilter?: (() => void) | undefined;
 }) {
   const { t } = useI18n();
-  const format = useFormat();
-  const name = format.name(group.group);
   return (
     <>
       {onFilter ? (
@@ -529,7 +546,7 @@ function RoomList({
   onSort: (choice: SortChoice) => void;
 }) {
   const { t } = useI18n();
-  const stats = useAdminStats(query);
+  const stats = useRoomStatsPage(query);
   const stale = stats.isPlaceholderData;
   return (
     <Card
@@ -578,7 +595,12 @@ function RoomList({
             {t('stats.tableNote')}
           </p>
           <div className="border-t border-line">
-            <Pager page={page} pageSize={PAGE_SIZE} total={stats.data.total} onPage={onPage} />
+            <Pager
+              page={page}
+              pageSize={STATS_ROOM_PAGE_SIZE}
+              total={stats.data.total}
+              onPage={onPage}
+            />
           </div>
         </div>
       )}

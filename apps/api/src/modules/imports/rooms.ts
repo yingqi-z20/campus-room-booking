@@ -24,14 +24,7 @@ import { keyedRoomCodes, roomCodeKey } from '../rooms/codes.ts';
 import { campusToday, currentAssignments } from '../rooms/service.ts';
 import { loadSettings } from '../settings/service.ts';
 import { counts, type Planned } from './plan.ts';
-import {
-  isEnglishResourceName,
-  issue,
-  readSheet,
-  resolveNamed,
-  type Named,
-  type Sheet,
-} from './sheet.ts';
+import { issue, readSheet, resolveNamed, type Named, type Sheet } from './sheet.ts';
 
 type Column =
   | 'code'
@@ -144,8 +137,6 @@ async function planRooms(
   const exact = new Map(existing.map((r) => [r.code, r]));
   const folded = Map.groupBy(existing, (r) => r.code_key);
   const seen = new Map<string, number>();
-  // A report copied down to just its identifying columns can still contain the translation.
-  const displayNameOnly = isEnglishResourceName(sheet.labels.name ?? '') && !sheet.labels.nameEn;
 
   const rows = sheet.rows.map((row) => {
     const v = row.values;
@@ -175,8 +166,7 @@ async function planRooms(
       issues.push(issue('INVALID', column, v[column]));
       return undefined;
     };
-    const existingTranslation = displayNameOnly && v.name === current?.name_en;
-    const name = v.name && !existingTranslation ? parse('name', RequiredText(80)) : current?.name;
+    const name = v.name ? parse('name', RequiredText(80)) : current?.name;
     const nameEn = v.nameEn ? parse('nameEn', OptionalText(120)) : (current?.name_en ?? null);
     const floor = v.floor ? parse('floor', OptionalText(20)) : (current?.floor ?? null);
     const description = v.description

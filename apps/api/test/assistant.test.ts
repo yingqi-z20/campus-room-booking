@@ -664,4 +664,45 @@ describe('picking by the room descriptions', () => {
     );
     expect(messages[4]).toEqual({ role: 'assistant', content: '琴房甲的简介写着安静。' });
   });
+
+  it('keeps a requested device among the model candidates ahead of earlier laboratories', async () => {
+    const day = '2026-12-08';
+    const device = await w.room({
+      code: 'OPT-FLUOR-07',
+      name: '双通道荧光显微镜',
+      nameEn: 'Dual-channel fluorescence microscope',
+    });
+    const user = await signIn(t);
+    const firstSlot = await book(w.school.client, [{ roomId: device, day, start: 840, end: 930 }]);
+    await decide(w.school.client, 'approve', firstSlot.bookingIds);
+
+    // 300 smaller labs match the descriptions and preferences. Their 14:00 slots also
+    // outrank the device's 15:30 slot on time alone, even after the database cutoff.
+    await t.ctx.db.query(sql`
+      with labs as (
+        insert into rooms (id, code, name, campus_id, building_id, department_id,
+                           capacity, description, qr_token)
+        select gen_random_uuid(), 'RANK-LAB-' || n, '实验室 ' || n, ${w.catalog.campusId},
+               ${w.catalog.buildingId}, ${w.catalog.departmentId}, 1,
+               '配备荧光显微镜 (fluorescence microscope, FLUOR-07)，安静、明亮。', 'rank-lab-' || n
+        from generate_series(1, 300) n returning id
+      )
+      insert into room_template_assignments (room_id, effective_from, template_id)
+      select id, ${day}, ${w.templateId} from labs`);
+
+    for (const resource of ['荧光显微镜', 'fluorescence microscope', 'fluor-07']) {
+      fake.replies.push(
+        toolCall({ day, earliest: '14:00', latest: '17:00', resource, keywords: ['安静', '明亮'] }),
+        pickCall({ options: [12] }),
+      );
+      const res = await user.client.post(`${API}/assistant`, {
+        message: `明天下午预约${resource}，最好安静、明亮。`,
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      const reply = res.json<AssistantReply>();
+      if (reply.kind !== 'results') throw new Error(res.body);
+      // The model sees its 12 choices in time order: 11 labs, then the device.
+      expect(reply.options.map((o) => [o.room.id, o.start])).toEqual([[device, 930]]);
+    }
+  });
 });

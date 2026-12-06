@@ -21,6 +21,8 @@ export const imports = defineMessages(
     rule: '填写要求',
     always: '必填，用于匹配',
     ruleRoomCode: '必填。更新时请沿用原编号的大小写，避免匹配到多项资源。',
+    ruleRoomName:
+      '新建时必填。完整英文报表中的 Resource name 和 Room name 会被跳过。在导入模板中用这两种表头改名时，请保留英文名称列或地点列。也可用 name 明确指定主名称。',
     onCreate: '新建时必填',
     optional: '可选',
     personName: '姓名',
@@ -90,6 +92,8 @@ export const imports = defineMessages(
     always: 'Required, used for matching',
     ruleRoomCode:
       'Required. Use the original capitalization when updating a resource to avoid ambiguous matches.',
+    ruleRoomName:
+      'Required for new resources. Full English reports skip Resource name and Room name. To rename with either heading in an import template, include the English name or location column. Use name to set the primary name explicitly.',
     onCreate: 'Required for new ones',
     optional: 'Optional',
     personName: 'Name',

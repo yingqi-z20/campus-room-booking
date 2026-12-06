@@ -4,6 +4,8 @@ import { Day, Id, PageQuery, pageOf } from './common.ts';
 import { diffDays } from '../schedule.ts';
 
 export const MAX_STATS_DAYS = 366;
+/** Rooms on one page of the statistics dashboard. */
+export const STATS_ROOM_PAGE_SIZE = 50;
 /** Periods of up to this many days are charted day by day, longer ones by campus week. */
 export const STATS_DAILY_DAYS = 35;
 
@@ -86,7 +88,10 @@ export const RoomStats = UsageFigures.extend({
 });
 export type RoomStats = z.infer<typeof RoomStats>;
 
-export const StatsResponse = pageOf(RoomStats).extend({
+export const RoomStatsPage = pageOf(RoomStats);
+export type RoomStatsPage = z.infer<typeof RoomStatsPage>;
+
+export const StatsResponse = RoomStatsPage.extend({
   from: Day,
   to: Day,
   /** All rooms matching the filter (not only this page). */

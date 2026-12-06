@@ -34,6 +34,7 @@ import {
   PreviewResponse,
   RoomListQuery,
   RoomReviewQuery,
+  STATS_ROOM_PAGE_SIZE,
   StatsOverviewQuery,
   StatsQuery,
   UserListQuery,
@@ -56,7 +57,7 @@ import { listNotifications } from '../../src/modules/notifications/service.ts';
 import { adminReviews, roomReviews } from '../../src/modules/reviews/service.ts';
 import { listRooms, roomCalendar } from '../../src/modules/rooms/queries.ts';
 import { campusDay } from '../../src/modules/schedule/book.ts';
-import { roomStats, statsOverview } from '../../src/modules/stats/service.ts';
+import { roomStats, roomStatsPage, statsOverview } from '../../src/modules/stats/service.ts';
 import { listUsers } from '../../src/modules/users/service.ts';
 import type { SQL } from 'drizzle-orm';
 
@@ -231,22 +232,32 @@ function walk(node: PlanNode, visit: (n: PlanNode) => void): void {
 
 /** Runs every statement twice: once under EXPLAIN ANALYZE, once for real. */
 class Explaining implements Queryable {
-  readonly statements: Statement[] = [];
-  private readonly pool: pg.Pool;
+  readonly statements: Statement[];
+  private readonly db: Database;
+  private readonly reader: Queryable;
   private readonly big: ReadonlySet<string>;
 
-  constructor(pool: pg.Pool, big: ReadonlySet<string>) {
-    this.pool = pool;
+  constructor(
+    db: Database,
+    big: ReadonlySet<string>,
+    reader: Queryable = db,
+    statements: Statement[] = [],
+  ) {
+    this.db = db;
     this.big = big;
+    this.reader = reader;
+    this.statements = statements;
+  }
+
+  readSnapshot<T>(read: (q: Queryable) => Promise<T>): Promise<T> {
+    return this.db.readSnapshot((q) => read(new Explaining(this.db, this.big, q, this.statements)));
   }
 
   async query<T extends object>(q: SQL): Promise<T[]> {
-    const { sql: text, params } = dialect.sqlToQuery(q);
-    const result = await this.pool.query<{ 'QUERY PLAN': Explained[] }>(
-      `explain (analyze, buffers, format json) ${text}`,
-      params,
+    const result = await this.reader.one<{ 'QUERY PLAN': Explained[] }>(
+      sql`explain (analyze, buffers, format json) ${q}`,
     );
-    const explained = result.rows[0]?.['QUERY PLAN'][0];
+    const explained = result?.['QUERY PLAN'][0];
     if (!explained) throw new Error('no plan');
     const seqScans: string[] = [];
     walk(explained.Plan, (n) => {
@@ -259,12 +270,12 @@ class Explaining implements Queryable {
       }
     });
     this.statements.push({
-      text: text.replace(/\s+/g, ' ').trim().slice(0, 160),
+      text: dialect.sqlToQuery(q).sql.replace(/\s+/g, ' ').trim().slice(0, 160),
       planningMs: explained['Planning Time'],
       executionMs: explained['Execution Time'],
       seqScans,
     });
-    return (await this.pool.query<T>(text, params)).rows;
+    return this.reader.query<T>(q);
   }
 
   async one<T extends object>(q: SQL): Promise<T | undefined> {
@@ -337,7 +348,19 @@ async function fixtures(db: Database, today: string): Promise<Fixtures> {
 
 interface Scenario {
   name: string;
-  run: (q: Queryable) => Promise<unknown>;
+  run: (q: Queryable & Pick<Database, 'readSnapshot'>) => Promise<unknown>;
+}
+
+/** The dashboard opens on the last 30 campus days, in catalog order. */
+function dashboardRoomPage(today: string, page: number) {
+  return {
+    from: addDays(today, -29),
+    to: today,
+    sort: 'room',
+    order: 'asc',
+    page: String(page),
+    pageSize: String(STATS_ROOM_PAGE_SIZE),
+  };
 }
 
 function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
@@ -433,6 +456,14 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
       run: (q) => roomStats(q, p.school, StatsQuery.parse(month)),
     },
     {
+      name: '使用统计明细：院系，第 1 页',
+      run: (q) => roomStatsPage(q, p.department, StatsQuery.parse(dashboardRoomPage(f.today, 1))),
+    },
+    {
+      name: '使用统计明细：校级，第 2 页',
+      run: (q) => roomStatsPage(q, p.school, StatsQuery.parse(dashboardRoomPage(f.today, 2))),
+    },
+    {
       name: '使用统计概览：院系，近 30 天',
       run: (q) => statsOverview(q, p.department, StatsOverviewQuery.parse(month)),
     },
@@ -493,7 +524,7 @@ async function probePlans(db: Database, ctx: AppContext, f: Fixtures): Promise<u
   );
   say('| --- | ---: | ---: | ---: | ---: | --- |');
   for (const s of scenarios(ctx, f)) {
-    const probe = new Explaining(db.pool, big);
+    const probe = new Explaining(db, big);
     await s.run(probe);
     const walls: number[] = [];
     for (let i = 0; i < 5; i++) {
@@ -678,6 +709,8 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
     school: await signIn(db, p.school),
   };
   const month = `from=${addDays(f.today, -30)}&to=${f.today}`;
+  const roomPagePath = (page: number) =>
+    `/admin/stats/rooms?${new URLSearchParams(dashboardRoomPage(f.today, page)).toString()}`;
   const previewRows = Array.from({ length: 10 }, (_, i) => ({
     roomId: f.studyRoom,
     day: addDays(f.today, 1 + i),
@@ -799,12 +832,25 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
       name: 'GET /admin/stats（院系，近 30 天）',
       session: as.department,
       call: { method: 'GET', path: `/admin/stats?${month}` },
-      mix: 1,
+      mix: 0,
     },
     {
       name: 'GET /admin/stats（校级，近 30 天）',
       session: as.school,
       call: { method: 'GET', path: `/admin/stats?${month}` },
+      mix: 0,
+      heavy: true,
+    },
+    {
+      name: 'GET /admin/stats/rooms（院系，第 1 页）',
+      session: as.department,
+      call: { method: 'GET', path: roomPagePath(1) },
+      mix: 1,
+    },
+    {
+      name: 'GET /admin/stats/rooms（校级，第 2 页）',
+      session: as.school,
+      call: { method: 'GET', path: roomPagePath(2) },
       mix: 0,
       heavy: true,
     },
