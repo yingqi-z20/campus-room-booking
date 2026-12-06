@@ -1,4 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { expect, expectNoOverflow, snap, test } from '../support/test.ts';
 
 /** A card of the statistics page, by its heading. */
@@ -25,12 +26,16 @@ test('shows a school administrator the whole picture', async ({ page, signIn, ph
   await signIn('demo.admin');
   await page.goto('admin/stats');
   await expect(page.getByRole('heading', { level: 1, name: '使用统计' })).toBeVisible();
-  for (const title of ['趋势', '时段分布', '申请结果', '使用者院系', '院系与楼宇', '各房间']) {
+  for (const title of ['趋势', '时段分布', '申请结果', '使用者院系', '院系与地点', '资源明细']) {
     await expect(page.getByRole('heading', { level: 2, name: title, exact: true })).toBeVisible();
   }
   await page.waitForLoadState('networkidle');
   await expectNoOverflow(page);
   await snap(page, 'stats');
+  const download = page.waitForEvent('download');
+  await page.getByRole('link', { name: '导出 CSV' }).click();
+  const csv = await readFile(await (await download).path(), 'utf8');
+  expect(csv).toMatch(/^\uFEFF资源编号,资源名称,院系,/);
 
   // The trend reads out its busiest day, and any other one stepped to.
   const trend = card(page, '趋势');
@@ -62,25 +67,25 @@ test('shows a school administrator the whole picture', async ({ page, signIn, ph
   ).toBeGreaterThan(1);
 
   // Buildings side by side, then one department picked from the comparison.
-  const groups = card(page, '院系与楼宇');
-  const groupBy = groups.getByRole('radiogroup', { name: '按院系或楼宇汇总' });
-  await groupBy.getByRole('radio', { name: '楼宇' }).click();
-  await expect(rowsOf(groups, phone, '楼宇')).toHaveCount(4);
+  const groups = card(page, '院系与地点');
+  const groupBy = groups.getByRole('radiogroup', { name: '按院系或地点汇总' });
+  await groupBy.getByRole('radio', { name: '地点' }).click();
+  await expect(rowsOf(groups, phone, '地点')).toHaveCount(4);
   await groupBy.getByRole('radio', { name: '院系' }).click();
   const cs = rowsOf(groups, phone, '院系').filter({
     has: page.getByRole('button', { name: '计算机学院', exact: true }),
   });
-  const roomCount = Number(/(\d+) 个房间/.exec(await cs.innerText())?.[1]);
+  const roomCount = Number(/(\d+) 项资源/.exec(await cs.innerText())?.[1]);
   expect(roomCount).toBeGreaterThan(0);
   await cs.getByRole('button', { name: '计算机学院', exact: true }).click();
   await expect(page).toHaveURL(/[?&]departmentId=/);
   await expect(
     page.getByRole('combobox', { name: '院系', exact: true }).locator('option:checked'),
   ).toHaveText('计算机学院');
-  const rooms = card(page, '各房间');
-  await expect(rowsOf(rooms, phone, '各房间')).toHaveCount(roomCount);
+  const rooms = card(page, '资源明细');
+  await expect(rowsOf(rooms, phone, '资源明细')).toHaveCount(roomCount);
   await page.getByRole('button', { name: '清除筛选' }).click();
-  await expect(rowsOf(rooms, phone, '各房间')).toHaveCount(14);
+  await expect(rowsOf(rooms, phone, '资源明细')).toHaveCount(14);
 
   // Busiest rooms first; rooms without opening hours last.
   await rooms.getByLabel('排序').selectOption({ label: '使用率从高到低' });
@@ -94,7 +99,7 @@ test('shows a school administrator the whole picture', async ({ page, signIn, ph
       'descending',
     );
   }
-  const shares = await utilizations(rowsOf(rooms, phone, '各房间'));
+  const shares = await utilizations(rowsOf(rooms, phone, '资源明细'));
   expect(shares).toHaveLength(14);
   const known = shares.filter((s) => s !== null);
   expect(known).toEqual(known.toSorted((a, b) => b - a));
@@ -108,8 +113,8 @@ test('shows a room manager their own rooms only', async ({ page, signIn, phone }
   await expect(page.getByRole('heading', { level: 2, name: '时段分布' })).toBeVisible();
   await page.waitForLoadState('networkidle');
   // Two rooms of one department in one building: nothing to compare.
-  await expect(page.getByRole('heading', { name: '院系与楼宇' })).toHaveCount(0);
-  await expect(rowsOf(card(page, '各房间'), phone, '各房间')).toHaveCount(2);
+  await expect(page.getByRole('heading', { name: '院系与地点' })).toHaveCount(0);
+  await expect(rowsOf(card(page, '资源明细'), phone, '资源明细')).toHaveCount(2);
   await expectNoOverflow(page);
   await snap(page, 'stats-manager');
 });

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { NamedRef } from './auth.ts';
 import { Code } from './catalog.ts';
-import { Day, Id, LongText, Minute, Text } from './common.ts';
+import { Day, Id, LongText, Minute, RequiredText, Text } from './common.ts';
 
 /**
  * The booking assistant turns a request in plain words into a room search. A language
@@ -14,6 +14,8 @@ const TurnText = LongText(1000).pipe(z.string().min(1));
 export const MAX_KEYWORDS = 5;
 /** Words looked for in room names and descriptions ("piano", "quiet"). */
 const Keywords = z.array(Text(30).pipe(z.string().min(1))).max(MAX_KEYWORDS);
+/** Null for an open-ended search. Older searches only carried keywords. */
+export const AssistantResourceTerm = RequiredText(120).nullable().optional();
 
 /**
  * A search the assistant ran earlier and the options it showed. It goes back to the model as
@@ -30,6 +32,7 @@ export const AssistantSearchTurn = z.object({
     duration: z.number().int().min(1).max(1440).nullable(),
     tags: z.array(Code).max(20),
     campus: Code.nullable(),
+    resource: AssistantResourceTerm,
     keywords: Keywords.default([]),
   }),
   shown: z.array(z.object({ room: Code, start: Minute, end: Minute })).max(6),
@@ -63,6 +66,7 @@ export const AssistantQuery = z.object({
   duration: z.number().int().min(1).max(1440).nullable(),
   tags: z.array(NamedRef),
   campus: NamedRef.nullable(),
+  resource: AssistantResourceTerm,
   /** Rooms whose name or description mentions these come first. */
   keywords: Keywords,
 });

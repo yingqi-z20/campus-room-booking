@@ -19,33 +19,34 @@ test('keeps a time typed digit by digit', async ({ page, signIn, phone }) => {
 
 test('finds rooms by text, place, size, equipment and free time', async ({ page, signIn, db }) => {
   await signIn('demo.student3');
-  const results = page.getByText(/^\d+ 间空间$/);
+  const results = page.getByText(/^共 \d+ 项资源$/);
   const cards = page.locator('main article');
-  await expect(results).toHaveText('14 间空间');
+  await expect(results).toHaveText('共 14 项资源');
   await expectNoOverflow(page);
 
-  await page.getByLabel('搜索房间').fill('研讨');
-  await expect(results).toHaveText('6 间空间');
+  await page.getByLabel('搜索资源').fill('研讨');
+  await expect(results).toHaveText('共 6 项资源');
   await expect(cards.first()).toContainText('研讨');
-  await page.getByLabel('搜索房间').fill('');
-  await expect(results).toHaveText('14 间空间');
+  await page.getByLabel('搜索资源').fill('');
+  await expect(results).toHaveText('共 14 项资源');
 
   await page.getByLabel('校区').selectOption({ label: '东校区' });
-  await expect(results).toHaveText('6 间空间');
-  await page.getByLabel('最少座位').fill('30');
-  await expect(results).toHaveText('2 间空间');
+  await expect(results).toHaveText('共 6 项资源');
+  await page.getByLabel('所需人数').fill('30');
+  await expect(results).toHaveText('共 2 项资源');
   await page.getByRole('button', { name: '钢琴' }).click();
-  await expect(results).toHaveText('1 间空间');
+  await expect(results).toHaveText('共 1 项资源');
   await expect(cards).toHaveCount(1);
   await expect(cards.first()).toContainText('排练厅');
+  await expect(cards.first()).toContainText(/最多可供 \d+ 人使用/);
 
   // The filters live in the address, so a reload (or a shared link) keeps them.
   await page.reload();
-  await expect(results).toHaveText('1 间空间');
+  await expect(results).toHaveText('共 1 项资源');
   await expect(page.getByRole('button', { name: '钢琴' })).toHaveAttribute('aria-pressed', 'true');
   await expectNoOverflow(page);
   await page.getByRole('button', { name: '清除筛选' }).click();
-  await expect(results).toHaveText('14 间空间');
+  await expect(results).toHaveText('共 14 项资源');
 
   // Free at a time: a room with an approved booking then drops out of the list.
   const today = (await db.now()).day;
@@ -56,7 +57,7 @@ test('finds rooms by text, place, size, equipment and free time', async ({ page,
      order by b.day, b.start_min, r.code limit 1`,
     [today],
   );
-  await page.getByLabel('搜索房间').fill(taken.name);
+  await page.getByLabel('搜索资源').fill(taken.name);
   await expect(cards).toHaveCount(1);
   // Switching it on starts from the next whole hour, so it filters at once.
   await page.getByRole('switch', { name: '按空闲时段筛选' }).click();
@@ -65,15 +66,15 @@ test('finds rooms by text, place, size, equipment and free time', async ({ page,
   await page.getByLabel('日期').fill(taken.day);
   await page.getByLabel('开始时间').fill(clock(taken.start_min));
   await page.getByLabel('结束时间').fill(clock(taken.end_min));
-  await expect(page.getByText('没有符合条件的空间')).toBeVisible();
+  await expect(page.getByText('没有符合条件的资源')).toBeVisible();
   // Half a span does not filter, and says so.
   await page.getByLabel('结束时间').fill('');
   await expect(page.getByText('填好日期、开始和结束时间后，才会按时段筛选。')).toBeVisible();
   await expect(cards).toHaveCount(1);
   await page.getByLabel('结束时间').fill(clock(taken.end_min));
-  await expect(page.getByText('没有符合条件的空间')).toBeVisible();
-  await page.getByLabel('搜索房间').fill('');
-  await expect(results).not.toHaveText('14 间空间');
+  await expect(page.getByText('没有符合条件的资源')).toBeVisible();
+  await page.getByLabel('搜索资源').fill('');
+  await expect(results).not.toHaveText('共 14 项资源');
   await expect(cards.first()).toContainText('该时段');
 
   // The span need not match the rooms' slots: rooms open throughout it are found too.
@@ -91,6 +92,6 @@ test('finds rooms by text, place, size, equipment and free time', async ({ page,
   const name = (await first.innerText()).trim();
   await first.click();
   await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
-  await expect(page.getByRole('heading', { name: '房间周日历' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '资源周日历' })).toBeVisible();
   await expectNoOverflow(page);
 });

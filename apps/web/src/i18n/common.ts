@@ -103,7 +103,7 @@ export const common = defineMessages(
     shell: {
       skip: '跳到主要内容',
       menu: '菜单',
-      home: '空间目录',
+      home: '资源目录',
       book: '批量预约',
       mine: '我的预约',
       notifications: '通知',
@@ -116,7 +116,7 @@ export const common = defineMessages(
       signedInAs: '当前账号：{name}',
       restricted: '你的预约权限受限，至 {until} 解除。',
       testSite: '测试站点',
-      footer: '空间预约系统',
+      footer: '校园资源预约系统',
       campusTime: '时间均为校园时间（{tz}）',
     },
     errorPage: {
@@ -229,7 +229,7 @@ export const common = defineMessages(
     shell: {
       skip: 'Skip to main content',
       menu: 'Menu',
-      home: 'Spaces',
+      home: 'Resource directory',
       book: 'Batch booking',
       mine: 'My bookings',
       notifications: 'Notifications',
@@ -242,7 +242,7 @@ export const common = defineMessages(
       signedInAs: 'Signed in as {name}',
       restricted: 'Your booking privileges are restricted until {until}.',
       testSite: 'Test site',
-      footer: 'Space Booking',
+      footer: 'Campus Resource Booking',
       campusTime: 'All times are campus time ({tz})',
     },
     errorPage: {

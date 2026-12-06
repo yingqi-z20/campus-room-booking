@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 空间预约系统 · 冒烟测试
+// 校园资源预约系统 · 冒烟测试
 //
 // 对一个启用了模拟身份源的部署（本机演练或测试站）走一遍主要流程，使用 Node 24 自带的 fetch：
 //
@@ -204,7 +204,7 @@ async function signIn(account) {
 async function findRoom(b, code) {
   const page = await b.api('GET', `/rooms?q=${encodeURIComponent(code)}`);
   const room = page.items.find((r) => r.code === code);
-  if (!room) throw new Error(`找不到房间 ${code}：先运行 seed:demo`);
+  if (!room) throw new Error(`找不到资源 ${code}：先运行 seed:demo`);
   return room;
 }
 

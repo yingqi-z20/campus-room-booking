@@ -541,8 +541,8 @@ export async function statsOverview(
 
 const HEADER: Record<'zh-CN' | 'en', string[]> = {
   'zh-CN': [
-    '房间编号',
-    '房间名称',
+    '资源编号',
+    '资源名称',
     '院系',
     '状态',
     '申请场次',
@@ -564,8 +564,8 @@ const HEADER: Record<'zh-CN' | 'en', string[]> = {
     '评价数',
   ],
   en: [
-    'Room code',
-    'Room name',
+    'Resource code',
+    'Resource name',
     'Department',
     'Status',
     'Requests',

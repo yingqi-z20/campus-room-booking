@@ -9,7 +9,14 @@ import { sql } from '../src/db/client.ts';
 import { uuidv7 } from '../src/lib/ids.ts';
 import { API, errorCode, multipart, signIn, type SignedIn, type TestApp } from './support/app.ts';
 import { seedRoom } from './support/fixtures.ts';
-import { createBookingApp, createWorld, TODAY, WEEKDAYS, type World } from './support/world.ts';
+import {
+  book,
+  createBookingApp,
+  createWorld,
+  TODAY,
+  WEEKDAYS,
+  type World,
+} from './support/world.ts';
 
 let t: TestApp;
 let w: World;
@@ -270,6 +277,101 @@ describe('importing people', () => {
 });
 
 describe('importing rooms', () => {
+  it.each(['stats', 'bookings'] as const)(
+    'preserves both resource names when an English %s report is imported',
+    async (report) => {
+      const code = `ROUNDTRIP-205-${report}`;
+      const name = '研讨教室 205';
+      const nameEn = 'Seminar Room 205';
+      const room = await w.room({ code, name, nameEn });
+      const reader = await signIn(t, { schoolAdmin: true });
+      await reader.client.patch(`${API}/me`, { locale: 'en' });
+      if (report === 'bookings') {
+        await book(reader.client, [{ roomId: room, day: '2026-12-08', start: 480, end: 570 }]);
+      }
+      const range = report === 'stats' ? `&from=${TODAY}&to=${TODAY}` : '';
+      const exported = await reader.client.get(`${API}/admin/${report}.csv?roomId=${room}${range}`);
+      expect(exported.statusCode, exported.body).toBe(200);
+      expect(exported.body).toContain(`${code},${nameEn},`);
+      const preview = await previewOk(w.school, 'rooms', exported.rawPayload);
+      expect(preview.ignored).toContain('Resource name');
+      expect(preview.rows).toMatchObject([{ action: 'unchanged', changes: [] }]);
+      expect(await applyOk(w.school, 'rooms', exported.rawPayload, must(preview.token))).toEqual({
+        created: 0,
+        updated: 0,
+        unchanged: 1,
+      });
+      const stored = () => t.ctx.db.one(sql`select name, name_en from rooms where id = ${room}`);
+      expect(await stored()).toEqual({ name, name_en: nameEn });
+
+      // An earlier export may still carry an old translation. A resource template can rename it.
+      const template = csv([
+        ['Resource code', 'Resource name', 'name_en'],
+        [code, name, 'Studio 205'],
+      ]);
+      const change = await previewOk(w.school, 'rooms', template);
+      await applyOk(w.school, 'rooms', template, must(change.token));
+      const oldFormat = Buffer.from(
+        exported.body.replace('Resource code,Resource name', 'Room code,Room name'),
+      );
+      const again = await previewOk(w.school, 'rooms', oldFormat);
+      expect(again.ignored).toContain('Room name');
+      expect(again.rows).toMatchObject([{ action: 'unchanged', changes: [] }]);
+      await applyOk(w.school, 'rooms', oldFormat, must(again.token));
+      expect(await stored()).toEqual({ name, name_en: 'Studio 205' });
+    },
+  );
+
+  it('keeps the primary name when an English display column is copied from a report', async () => {
+    const code = 'OPT-02';
+    const name = '光学显微镜';
+    const nameEn = 'Optical microscope';
+    const id = await w.room({ code, name, nameEn });
+    const copied = csv([
+      ['Resource code', 'Resource name', 'capacity'],
+      [code, nameEn, '2'],
+    ]);
+    const preview = await previewOk(w.school, 'rooms', copied);
+    expect(preview.rows).toMatchObject([{ action: 'update', changes: ['capacity'] }]);
+    await applyOk(w.school, 'rooms', copied, must(preview.token));
+    const stored = () =>
+      t.ctx.db.one(sql`select name, name_en, capacity from rooms where id = ${id}`);
+    expect(await stored()).toEqual({ name, name_en: nameEn, capacity: 2 });
+
+    // An explicit primary-name column can still set the two names to the same value.
+    const rename = csv([
+      ['code', 'name'],
+      [code, nameEn],
+    ]);
+    const change = await previewOk(w.school, 'rooms', rename);
+    await applyOk(w.school, 'rooms', rename, must(change.token));
+    expect(await stored()).toEqual({ name: nameEn, name_en: nameEn, capacity: 2 });
+  });
+
+  it('updates the same resource with current and legacy Chinese and English headers', async () => {
+    const code = 'MICROSCOPE-01';
+    const id = await w.room({ code, name: '显微镜', capacity: 1 });
+    for (const [headers, name] of [
+      [['资源编号', '资源名称', '地点'], '光学显微镜'],
+      [['房间编号', '房间名称', '楼宇'], '教学显微镜'],
+      [['Resource code', 'Resource name', 'Location'], '生物显微镜'],
+      [['roomcode', 'name', 'building'], '显微镜'],
+    ] as const) {
+      const file = csv([[...headers], [code, name, codes.building]]);
+      const preview = await previewOk(w.school, 'rooms', file);
+      expect(preview.columns).toEqual(['code', 'name', 'building']);
+      expect(await applyOk(w.school, 'rooms', file, must(preview.token))).toEqual({
+        updated: 1,
+        created: 0,
+        unchanged: 0,
+      });
+      expect(await t.ctx.db.one(sql`select id, name from rooms where code = ${code}`)).toEqual({
+        id,
+        name,
+      });
+    }
+  });
+
   it('rejects the whole file when a room code becomes ambiguous after preview', async () => {
     const first = await w.room({ code: 'Mix-202', name: '原房间' });
     const other = await w.room({ code: 'Stable-202', name: '未修改' });
@@ -557,7 +659,7 @@ describe('importing rooms', () => {
     expect(rooms.statusCode).toBe(200);
     expect(rooms.headers['content-type']).toContain('text/csv');
     expect(rooms.body).toBe(
-      '﻿编号,名称,英文名称,校区,楼宇,院系,楼层,容量,简介,标签,开放时段模板\r\n',
+      '﻿资源编号,资源名称,英文名称,校区,地点,院系,楼层,容量,简介,标签,开放时段模板\r\n',
     );
     const users = await w.school.client.get(`${API}/admin/import/users/template.csv`);
     expect(users.body).toBe('﻿账号,姓名,邮箱,电话,院系\r\n');

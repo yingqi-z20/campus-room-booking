@@ -16,6 +16,8 @@ export interface SheetRow<C extends string> {
 export interface Sheet<C extends string> {
   /** Recognised columns, in file order. */
   columns: C[];
+  /** The original label for each recognised column. */
+  labels: Partial<Record<C, string>>;
   ignored: string[];
   /** Problems with the file as a whole; rows are empty when there are any. */
   problems: ImportIssue[];
@@ -49,6 +51,20 @@ export function headerKey(header: string): string {
     .toLowerCase();
 }
 
+export function isEnglishResourceName(label: string): boolean {
+  const key = headerKey(label);
+  return key === 'resourcename' || key === 'roomname';
+}
+
+/** Both reports export the English display name, including its fallback to the primary name. */
+function isEnglishReport(header: string[]): boolean {
+  const keys = new Set(header.map(headerKey));
+  return (
+    (keys.has('openminutes') && keys.has('approvedminutes')) ||
+    (keys.has('bookingid') && keys.has('attendees'))
+  );
+}
+
 /** Undoes the spreadsheet formula guard added on export ('=…). */
 function cellValue(raw: string | undefined): string {
   const s = raw ?? '';
@@ -68,7 +84,7 @@ export function readSheet<K extends ImportKind>(
 ): Sheet<keyof (typeof IMPORT_HEADERS)[K] & string> {
   type C = keyof (typeof IMPORT_HEADERS)[K] & string;
   const headers = IMPORT_HEADERS[kind] as Record<C, readonly string[]>;
-  const empty: Sheet<C> = { columns: [], ignored: [], problems: [], rows: [] };
+  const empty: Sheet<C> = { columns: [], labels: {}, ignored: [], problems: [], rows: [] };
   const text = decodeText(buffer);
   if (text === null) return { ...empty, problems: [issue('UNREADABLE')] };
   let records;
@@ -87,10 +103,12 @@ export function readSheet<K extends ImportKind>(
   }
   const index = new Map<string, number>();
   const columns: C[] = [];
+  const labels: Partial<Record<C, string>> = {};
   const ignored: string[] = [];
   const problems: ImportIssue[] = [];
+  const report = kind === 'rooms' && isEnglishReport(header.cells);
   header.cells.forEach((cell, i) => {
-    const column = lookup.get(headerKey(cell));
+    const column = report && isEnglishResourceName(cell) ? undefined : lookup.get(headerKey(cell));
     if (!column) {
       if (cell) ignored.push(cell);
     } else if (index.has(column)) {
@@ -98,6 +116,7 @@ export function readSheet<K extends ImportKind>(
     } else {
       index.set(column, i);
       columns.push(column);
+      labels[column] = cell;
     }
   });
   const key: string = IMPORT_KEY_COLUMN[kind];
@@ -106,7 +125,7 @@ export function readSheet<K extends ImportKind>(
   if (data.length > MAX_IMPORT_ROWS) {
     problems.push(issue('TOO_MANY_ROWS', null, String(MAX_IMPORT_ROWS)));
   }
-  if (problems.length > 0) return { columns, ignored, problems, rows: [] };
+  if (problems.length > 0) return { columns, labels, ignored, problems, rows: [] };
 
   const all = Object.keys(headers) as C[];
   const rows = data.map((record) => {
@@ -117,7 +136,7 @@ export function readSheet<K extends ImportKind>(
     }
     return { line: record.line, values };
   });
-  return { columns, ignored, problems, rows };
+  return { columns, labels, ignored, problems, rows };
 }
 
 /** Catalog entry lookup by code (any case), Chinese name or English name (any case). */

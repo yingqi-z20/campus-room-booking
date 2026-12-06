@@ -11,7 +11,7 @@ import { workerHeartbeat } from './modules/system/service.ts';
 import { createLocalAdmin, LocalAdminError } from './modules/users/local-admin.ts';
 import { createMetrics } from './metrics.ts';
 
-const HELP = `空间预约系统命令行 · Space Booking CLI
+const HELP = `校园资源预约系统命令行 · Campus Resource Booking CLI
 
 用法 Usage: pnpm cli <command> [options]
 
@@ -23,8 +23,8 @@ const HELP = `空间预约系统命令行 · Space Booking CLI
       --password-stdin       从标准输入读取密码；否则生成随机密码并只显示一次
                              Read the password from stdin; otherwise a random one is printed once
                              自选密码长度 / Password length: ${MIN_PASSWORD_LENGTH}–${MAX_PASSWORD_LENGTH} Unicode 码点 / code points
-  seed:demo                  向空库灌入演示数据（校区、院系、房间、演示用户与预约）
-                             Fill an empty database with demo data (campuses, rooms, people, bookings)
+  seed:demo                  向空库灌入演示数据（校区、院系、资源、演示用户与预约）
+                             Fill an empty database with demo data (campuses, resources, people, bookings)
   worker:health              后台进程两分钟内有心跳则退出码为 0（供容器健康检查）
                              Exit 0 if a worker reported in within two minutes (container health check)
 `;
@@ -114,7 +114,7 @@ async function main(): Promise<number> {
           metrics: createMetrics(db, 'worker'),
         });
         console.log(
-          `已灌入演示数据 · Demo data loaded: ${summary.rooms} rooms, ` +
+          `已灌入演示数据 · Demo data loaded: ${summary.rooms} resources, ` +
             `${summary.pastBookings} past and ${summary.upcomingBookings} upcoming bookings`,
         );
         console.log(

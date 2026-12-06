@@ -8,7 +8,10 @@ test.describe('sign-in', () => {
     // A link to a page that needs an account leads to sign-in first.
     await page.goto('me/bookings');
     await expect(page).toHaveURL(/\/rooms\/login/);
-    await expect(page.getByRole('heading', { name: '登录空间预约系统' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '登录校园资源预约系统' })).toBeVisible();
+    await expect(
+      page.getByText('按地点和开放时段，查找并预约教室、设备、运动场地和现场服务。'),
+    ).toBeVisible();
     // The test site keeps itself out of search engines.
     await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', /noindex/);
     await expectNoOverflow(page);
@@ -44,13 +47,15 @@ test.describe('sign-in', () => {
     await signIn('demo.student2');
     await page.getByRole('button', { name: '语言' }).click();
     await page.getByRole('menuitem', { name: 'English' }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Spaces' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Resource directory' })).toBeVisible();
+    await expect(page).toHaveTitle('Resource directory · Campus Resource Booking');
+    await expect(page.getByLabel('Location', { exact: true })).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
     await expectNoOverflow(page);
 
     // The choice is saved to the profile, so it holds after a reload.
     await page.reload();
-    await expect(page.getByRole('heading', { level: 1, name: 'Spaces' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Resource directory' })).toBeVisible();
     await page.getByRole('link', { name: 'My bookings' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'My bookings' })).toBeVisible();
     await expectNoOverflow(page);

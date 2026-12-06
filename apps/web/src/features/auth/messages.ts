@@ -3,8 +3,8 @@ import { defineMessages } from '../../i18n/define.ts';
 export const auth = defineMessages(
   {
     title: '登录',
-    heading: '登录空间预约系统',
-    intro: '查找教学、研讨与实验空间，按需预约每一次使用。',
+    heading: '登录校园资源预约系统',
+    intro: '按地点和开放时段，查找并预约教室、设备、运动场地和现场服务。',
     sso: '使用{label}登录',
     ssoHint: '使用学校统一身份认证账号登录，首次登录会自动创建账号。',
     local: '应急管理员登录',
@@ -20,8 +20,9 @@ export const auth = defineMessages(
   },
   {
     title: 'Sign in',
-    heading: 'Sign in to Space Booking',
-    intro: 'Find teaching, seminar and lab spaces and book them when you need them.',
+    heading: 'Sign in to Campus Resource Booking',
+    intro:
+      'Find and book classrooms, equipment, sports facilities and on-site services by location and available time.',
     sso: 'Sign in with {label}',
     ssoHint: 'Use your university account. An account is created the first time you sign in.',
     local: 'Emergency administrator sign-in',

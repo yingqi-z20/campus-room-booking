@@ -30,15 +30,18 @@ export const PRESETS: readonly Preset[] = [
     name: '演示 · 计算机学院管理员',
     department: 'cs',
     note: {
-      zh: '院系管理员（计算机学院的房间）',
-      en: 'Department administrator (Computing rooms)',
+      zh: '院系管理员（计算机学院的资源）',
+      en: 'Department administrator (Computing resources)',
     },
   },
   {
     username: 'demo.library',
     name: '演示 · 图书馆管理员',
     department: 'library',
-    note: { zh: '房间管理员（图书馆研讨间与报告厅）', en: 'Room manager (library rooms)' },
+    note: {
+      zh: '资源管理员（图书馆研讨间与报告厅）',
+      en: 'Resource manager (library seminar rooms and lecture hall)',
+    },
   },
   {
     username: 'demo.teacher',

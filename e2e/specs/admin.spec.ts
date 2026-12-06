@@ -6,10 +6,10 @@ import { expect, expectNoOverflow, snap, test } from '../support/test.ts';
 const SCHOOL = [
   '待审批',
   '预约记录',
-  '房间',
+  '资源',
   '开放时段模板',
   '排期调整',
-  '房间管理员',
+  '资源管理员',
   '用户',
   '预约限制',
   '评价管理',
@@ -21,7 +21,7 @@ const SCHOOL = [
   '运行状态',
 ];
 const SCHOOL_ONLY = ['预约限制', '目录与学期', '运行状态'];
-const MANAGER = ['待审批', '预约记录', '房间', '评价管理', '使用统计', '操作日志'];
+const MANAGER = ['待审批', '预约记录', '资源', '评价管理', '使用统计', '操作日志'];
 
 /** The three kinds of administrator, the menu each one gets and the rooms in their care. */
 const ROLES = [
@@ -32,7 +32,7 @@ const ROLES = [
     pages: SCHOOL.filter((p) => !SCHOOL_ONLY.includes(p)),
     rooms: 4,
   },
-  { username: 'demo.teacher', role: '房间管理员', pages: MANAGER, rooms: 2 },
+  { username: 'demo.teacher', role: '资源管理员', pages: MANAGER, rooms: 2 },
 ];
 
 for (const { username, role, pages, rooms } of ROLES) {
@@ -55,8 +55,8 @@ for (const { username, role, pages, rooms } of ROLES) {
     }
 
     // Only the rooms they look after.
-    await menu.getByRole('link', { name: '房间', exact: true }).click();
-    await expect(page.getByRole('list', { name: '房间' }).getByRole('listitem')).toHaveCount(rooms);
+    await menu.getByRole('link', { name: '资源', exact: true }).click();
+    await expect(page.getByRole('list', { name: '资源' }).getByRole('listitem')).toHaveCount(rooms);
   });
 }
 
@@ -93,7 +93,7 @@ test('keeps a booking approved after the disable dialog opened with zero booking
   await db.setNow(monday, '09:30');
   await signIn('demo.admin');
   await page.goto(`admin/rooms/${room.id}`);
-  await page.getByRole('button', { name: '停用房间' }).click();
+  await page.getByRole('button', { name: '停用资源' }).click();
   const dialog = page.getByRole('alertdialog');
   await expect(dialog.getByRole('group', { name: '已批准且尚未开始的预约（0 场）' })).toBeVisible();
   await dialog.getByRole('radio', { name: '保留' }).check();
@@ -118,13 +118,13 @@ test('keeps a booking approved after the disable dialog opened with zero booking
     const booking = student.getByRole('listitem').filter({ hasText: purpose });
     await expect(booking).toContainText('已批准');
 
-    await dialog.getByRole('button', { name: '停用房间' }).click();
-    await expect(page.getByRole('button', { name: '启用房间' })).toBeVisible();
+    await dialog.getByRole('button', { name: '停用资源' }).click();
+    await expect(page.getByRole('button', { name: '启用资源' })).toBeVisible();
     await student.reload();
     await expect(booking).toContainText('已批准');
-    await page.getByRole('button', { name: '启用房间' }).click();
-    await dialog.getByRole('button', { name: '启用房间' }).click();
-    await expect(page.getByRole('button', { name: '停用房间' })).toBeVisible();
+    await page.getByRole('button', { name: '启用资源' }).click();
+    await dialog.getByRole('button', { name: '启用资源' }).click();
+    await expect(page.getByRole('button', { name: '停用资源' })).toBeVisible();
   } finally {
     await db.rows(
       'update rooms set enabled = true, revision = revision + 1 where id = $1 and not enabled',

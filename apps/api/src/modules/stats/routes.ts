@@ -19,8 +19,8 @@ import { roomStats, statsCsvRows, statsOverview } from './service.ts';
 const BOOKING_HEADER: Record<Locale, string[]> = {
   'zh-CN': [
     '预约编号',
-    '房间编号',
-    '房间名称',
+    '资源编号',
+    '资源名称',
     '日期',
     '开始',
     '结束',
@@ -37,8 +37,8 @@ const BOOKING_HEADER: Record<Locale, string[]> = {
   ],
   en: [
     'Booking ID',
-    'Room code',
-    'Room name',
+    'Resource code',
+    'Resource name',
     'Date',
     'Start',
     'End',

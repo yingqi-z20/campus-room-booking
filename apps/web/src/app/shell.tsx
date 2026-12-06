@@ -33,9 +33,11 @@ export function Logo({ className }: { className?: string }) {
 function Brand() {
   const { t } = useI18n();
   return (
-    <Link to="/" className="flex shrink-0 items-center gap-2 rounded-md text-ink">
-      <Logo className="size-8" />
-      <span className="text-base font-semibold tracking-tight">{t('common.shell.footer')}</span>
+    <Link to="/" className="flex min-w-0 items-center gap-2 rounded-md text-ink md:shrink-0">
+      <Logo className="size-8 shrink-0" />
+      <span className="text-base leading-tight font-semibold tracking-tight text-balance">
+        {t('common.shell.footer')}
+      </span>
     </Link>
   );
 }
@@ -261,10 +263,10 @@ export function AppShell() {
         {t('common.shell.skip')}
       </a>
       <header className="no-print sticky top-0 z-30 border-b border-line bg-surface/95 backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-7xl items-center gap-3 px-4 sm:px-6">
+        <div className="mx-auto flex min-h-14 max-w-7xl items-center gap-3 px-4 py-1 sm:px-6">
           <Brand />
-          <MainNav className="ml-4 hidden md:flex" />
-          <div className="ml-auto flex items-center gap-1">
+          <MainNav className="ml-4 hidden min-w-0 overflow-x-auto py-1 [scrollbar-width:none] md:flex" />
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             <NotificationBell />
             <LanguageMenu />
             <ThemeMenu />

@@ -36,6 +36,7 @@ describe('historyTurn', () => {
         duration: 120,
         tags: [ref('projector'), ref('video')],
         campus: ref('main'),
+        resource: '教室',
         keywords: ['安静'],
       },
       options: [option('A-101', 780, 900), option('B-2', 840, 960)],
@@ -52,6 +53,7 @@ describe('historyTurn', () => {
         duration: 120,
         tags: ['projector', 'video'],
         campus: 'main',
+        resource: '教室',
         keywords: ['安静'],
       },
       shown: [

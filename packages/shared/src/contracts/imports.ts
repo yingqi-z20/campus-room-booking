@@ -46,14 +46,14 @@ export const IMPORT_HEADERS: {
     department: ['department', '院系', '部门', '单位'],
   },
   rooms: {
-    code: ['code', 'roomcode', '编号', '房间编号', '房间号'],
-    name: ['name', '名称', '房间名称'],
+    code: ['Resource code', '资源编号', 'code', '编号', 'roomcode', '房间编号', '房间号'],
+    name: ['Resource name', '资源名称', 'name', '名称', 'Room name', '房间名称'],
     nameEn: ['name_en', 'nameen', 'englishname', '英文名称', '英文名'],
     campus: ['campus', '校区'],
-    building: ['building', '楼宇', '楼栋', '建筑'],
+    building: ['Location', '地点', 'building', '楼宇', '楼栋', '建筑'],
     department: ['department', '院系', '部门', '归属院系', '单位'],
     floor: ['floor', '楼层'],
-    capacity: ['capacity', 'seats', '容量', '座位数', '人数'],
+    capacity: ['capacity', '容量', '人数上限', '人数', 'seats', '座位数'],
     description: ['description', '简介', '说明', '描述'],
     tags: ['tags', '标签', '设施'],
     template: ['template', '开放时段模板', '作息模板', '时间模板', '模板'],
@@ -110,7 +110,7 @@ export const ImportPreview = z.object({
   token: z.string().nullable(),
   /** Recognised columns, in file order. */
   columns: z.array(z.string()),
-  /** Header names that were not recognised (their cells are ignored). */
+  /** Original labels of columns skipped during this import. */
   ignored: z.array(z.string()),
   problems: z.array(ImportIssue),
   rows: z.array(ImportRow),

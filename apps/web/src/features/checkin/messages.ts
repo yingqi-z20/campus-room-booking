@@ -9,7 +9,7 @@ export const checkin = defineMessages(
     failed: '未能签到',
     retry: '重试',
     mine: '查看我的预约',
-    badLink: '签到链接不完整，请重新扫描房间内的二维码。',
+    badLink: '签到链接不完整，请重新扫描使用地点的二维码。',
   },
   {
     title: 'Check in',
@@ -19,6 +19,6 @@ export const checkin = defineMessages(
     failed: 'Could not check in',
     retry: 'Try again',
     mine: 'My bookings',
-    badLink: 'This check-in link is incomplete. Scan the QR code in the room again.',
+    badLink: 'This check-in link is incomplete. Scan the QR code at the booking location again.',
   },
 );

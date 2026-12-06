@@ -1,4 +1,4 @@
-# 空间预约系统 · Caddy（docker compose --profile edge）
+# 校园资源预约系统 · Caddy（docker compose --profile edge）
 #
 # 整个站点转发给 api。SITE_ADDRESS（.env）是域名，Caddy 自动申请并续期证书；
 # 站点在子路径时（APP_BASE_URL=https://example.edu/rooms）也照样整站转发，路径由 api 处理。

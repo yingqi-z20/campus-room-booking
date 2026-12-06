@@ -1,4 +1,4 @@
-# 空间预约系统 · Docker Compose（生产环境与测试站共用）
+# 校园资源预约系统 · Docker Compose（生产环境与测试站共用）
 #
 # 把本文件和 .env 放在同一个部署目录。.env 的模板是 env.example，权限设为 600。
 # 完整步骤见 docs/deploy.md。

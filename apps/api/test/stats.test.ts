@@ -132,7 +132,7 @@ describe('statistics', () => {
       .replace(/^\uFEFF/, '')
       .trim()
       .split('\r\n');
-    expect(lines[0]?.startsWith('房间编号,房间名称,院系')).toBe(true);
+    expect(lines[0]?.startsWith('资源编号,资源名称,院系')).toBe(true);
     expect(lines[1]?.startsWith('CSV-1,导出测试,工程学院,启用,1,0,1,')).toBe(true);
     // The signed-in user's language decides.
     const reader = await signIn(t, { schoolAdmin: true });
@@ -140,7 +140,7 @@ describe('statistics', () => {
     const english = await reader.client.get(
       `${API}/admin/stats.csv?from=2026-12-07&to=2026-12-13&departmentId=${c.departmentId}`,
     );
-    expect(english.body).toContain('Room code,Room name');
+    expect(english.body).toContain('Resource code,Resource name');
     expect(english.body).toContain('CSV-1,Export Room');
 
     const bookings = await w.school.client.get(`${API}/admin/bookings.csv?roomId=${room}`);
@@ -150,6 +150,9 @@ describe('statistics', () => {
       .trim()
       .split('\r\n');
     expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatch(/^预约编号,资源编号,资源名称,日期,/);
+    const englishBookings = await reader.client.get(`${API}/admin/bookings.csv?roomId=${room}`);
+    expect(englishBookings.body).toContain('Booking ID,Resource code,Resource name,Date,');
     expect(rows[1]).toContain('2026-12-08,08:00,09:30,已批准');
     // Formula-like cells are neutralised.
     expect(rows[1]).toContain(`"'=HYPERLINK(""x"")"`);

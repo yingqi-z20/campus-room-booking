@@ -22,6 +22,7 @@ export function historyTurn(reply: AssistantReply, fallback: string): AssistantT
       duration: q.duration,
       tags: q.tags.map((tag) => tag.code),
       campus: q.campus?.code ?? null,
+      resource: q.resource,
       keywords: q.keywords,
     },
     shown: reply.options.map((o) => ({ room: o.room.code, start: o.start, end: o.end })),

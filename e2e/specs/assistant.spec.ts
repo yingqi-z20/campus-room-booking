@@ -10,6 +10,8 @@ test('the assistant turns a request into times to pick', async ({ page, signIn }
     .click();
   await expect(page.getByRole('heading', { level: 1, name: '预约助手' })).toBeVisible();
   const box = page.getByRole('textbox', { name: '描述你的需求' });
+  await expect(page.getByRole('button', { name: '明天下午用两小时显微镜' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '周五晚上预约羽毛球场' })).toBeVisible();
   await box.fill('明天下午找一间能坐 30 人、带投影的房间');
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
@@ -18,7 +20,7 @@ test('the assistant turns a request into times to pick', async ({ page, signIn }
   ).toBeVisible();
   // The model read the rooms' descriptions and says why its picks fit.
   await expect(
-    page.getByRole('list', { name: '对话' }).getByText('这几间房的简介都符合你的要求。'),
+    page.getByRole('list', { name: '对话' }).getByText('这些资源的简介都符合你的要求。'),
   ).toBeVisible();
   const pick = page.getByRole('button', { name: /^加入预约清单：/ }).first();
   await pick.click();
@@ -35,4 +37,21 @@ test('the assistant turns a request into times to pick', async ({ page, signIn }
   await page.getByRole('link', { name: /填写预约信息/ }).click();
   await expect(page.getByRole('heading', { level: 1, name: '批量预约' })).toBeVisible();
   await expect(page.getByLabel('参加人数')).toHaveValue('30');
+});
+
+test('a failed model pick keeps unrelated resources out of a microscope search', async ({
+  page,
+  signIn,
+}) => {
+  await signIn('demo.student3');
+  await page
+    .getByRole('navigation', { name: '菜单' })
+    .getByRole('link', { name: '预约助手' })
+    .click();
+  await page.getByRole('button', { name: '明天下午用两小时显微镜' }).click();
+  await expect(page.getByRole('heading', { name: '没有找到可以申请的时段' })).toBeVisible();
+  await expect(page.getByText('“显微镜”', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^加入预约清单：/ })).toHaveCount(0);
+  await page.getByRole('link', { name: '去资源目录' }).click();
+  await expect(page.getByLabel('搜索资源')).toHaveValue('显微镜');
 });

@@ -350,13 +350,13 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
     end: 660,
   }));
   return [
-    { name: '空间目录：首页', run: (q) => listRooms(q, p.student, RoomListQuery.parse({})) },
+    { name: '资源目录：首页', run: (q) => listRooms(q, p.student, RoomListQuery.parse({})) },
     {
-      name: '空间目录：搜索“研讨”',
+      name: '资源目录：搜索“研讨”',
       run: (q) => listRooms(q, p.student, RoomListQuery.parse({ q: '研讨' })),
     },
     {
-      name: '空间目录：校区 + 30 座 + 投影',
+      name: '资源目录：校区 + 30 人 + 投影',
       run: (q) =>
         listRooms(
           q,
@@ -365,12 +365,12 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
         ),
     },
     {
-      name: '空间目录：按空闲时段（全校）',
+      name: '资源目录：按空闲时段（全校）',
       run: (q) =>
         listRooms(q, p.student, RoomListQuery.parse({ day: f.weekday, start: '810', end: '910' })),
     },
     {
-      name: '房间周日历（最热门的房间）',
+      name: '资源周日历（最热门的资源）',
       run: (q) => roomCalendar(q, p.student, f.popularRoom, f.monday, 7),
     },
     {
@@ -389,7 +389,7 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
       run: (q) => myBookings(q, p.heavy, MyBookingsQuery.parse({ when: 'all' })),
     },
     {
-      name: '房间评价（最热门的房间）',
+      name: '资源评价（最热门的资源）',
       run: (q) => roomReviews(q, p.student, f.popularRoom, RoomReviewQuery.parse({})),
     },
     {
@@ -397,7 +397,7 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
       run: (q) => listNotifications(q, p.heavy, NotificationQuery.parse({})),
     },
     {
-      name: '待审批：房间管理员',
+      name: '待审批：资源管理员',
       run: (q) => approvalQueue(q, p.manager, ApprovalQuery.parse({})),
     },
     {
@@ -711,7 +711,7 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
       mix: 6,
     },
     {
-      name: 'GET /rooms（校区 + 座位 + 设备）',
+      name: 'GET /rooms（校区 + 人数 + 配套设施）',
       session: as.student,
       call: {
         method: 'GET',
@@ -766,7 +766,7 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
       mix: 8,
     },
     {
-      name: 'GET /admin/approvals（房间管理员）',
+      name: 'GET /admin/approvals（资源管理员）',
       session: as.manager,
       call: { method: 'GET', path: '/admin/approvals' },
       mix: 4,
@@ -951,7 +951,7 @@ async function main(): Promise<void> {
   say(`# 容量抽查 ${new Date().toISOString()}`);
   say('');
   say(
-    `造数参数为 ${SIZE.rooms.toLocaleString('en')} 间房、${SIZE.users.toLocaleString('en')} 名普通用户和最多 ${SIZE.bookings.toLocaleString('en')} 场预约（相对造数日期过去 150 天至未来 35 天）。数据库为 ${databaseName}。`,
+    `造数参数为 ${SIZE.rooms.toLocaleString('en')} 项资源、${SIZE.users.toLocaleString('en')} 名普通用户和最多 ${SIZE.bookings.toLocaleString('en')} 场预约（相对造数日期过去 150 天至未来 35 天）。数据库为 ${databaseName}。`,
   );
   if (WORKER_BACKLOG) say(`本轮为过期待审和爽约扫描各准备最多 ${WORKER_BACKLOG} 场积压。`);
   if (!args.reuse) await fill(today);

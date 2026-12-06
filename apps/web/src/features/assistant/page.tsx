@@ -416,9 +416,10 @@ function Results({
   );
 }
 
-/** The directory with what can carry over: seats, equipment and campus. */
+/** Carry the resource name or code and the supported filters over to the directory. */
 function directorySearch(query: AssistantQuery): string {
   const params = new URLSearchParams();
+  if (query.resource) params.set('q', query.resource);
   if (query.campus) params.set('campus', query.campus.id);
   if (query.attendees > 1) params.set('seats', String(query.attendees));
   if (query.tags.length > 0) params.set('tags', query.tags.map((tag) => tag.id).join(','));
@@ -442,6 +443,7 @@ function QuerySummary({ query }: { query: AssistantQuery }) {
     t('assistant.query.people', { count: query.attendees }),
     ...query.tags.map((tag) => format.name(tag)),
     query.campus ? format.name(query.campus) : null,
+    query.resource ? t('assistant.query.keyword', { word: query.resource }) : null,
     ...query.keywords.map((word) => t('assistant.query.keyword', { word })),
   ].filter((term) => term !== null);
   return (

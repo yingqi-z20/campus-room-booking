@@ -75,7 +75,7 @@ SMTP_HOST=mail-sink
 SMTP_PORT=2525
 SMTP_SECURE=false
 SMTP_REQUIRE_TLS=false
-SMTP_FROM='空间预约系统 <rooms@example.edu>'
+SMTP_FROM='校园资源预约系统 <rooms@example.edu>'
 EOF
     if [ "${SMOKE_LIMITS:-test}" = test ]; then
       cat >>"$dir/.env" <<'EOF'

@@ -125,7 +125,7 @@ test('adds sessions by teaching week and from CSV, then submits them as one batc
 
   // Thursdays of teaching weeks 13 and 14 (today is in week 10), after the demo bookings.
   await page.getByRole('tab', { name: '按教学周重复' }).click();
-  await page.getByRole('combobox', { name: '房间' }).fill('KJ-410');
+  await page.getByRole('combobox', { name: '资源' }).fill('KJ-410');
   await page.getByRole('option', { name: /^KJ-410 / }).click();
   await expect(page.getByLabel('学期')).not.toHaveValue('');
   await page.getByRole('button', { name: '周四', exact: true }).click();
@@ -152,19 +152,19 @@ test('adds sessions by teaching week and from CSV, then submits them as one batc
 
     await csv.fill(
       [
-        '房间编号,日期,开始,结束',
+        '资源编号,日期,开始,结束',
         `LIB-A1,${first},10:00,11:00`,
         `NOPE-1,${second},10:00,11:00`,
         `LiB-A1,${second},10:00,11:00`,
       ].join('\n'),
     );
     await page.getByRole('button', { name: '预览', exact: true }).click();
-    await expect(page.getByText('第 3 行：找不到可预约的房间“NOPE-1”')).toBeVisible();
+    await expect(page.getByText('第 3 行：找不到可预约的资源“NOPE-1”')).toBeVisible();
     await expect(
-      page.getByText('第 4 行：“LiB-A1”匹配多个房间，请按房间编号的原始大小写填写'),
+      page.getByText('第 4 行：“LiB-A1”匹配多项资源，请按资源编号的原始大小写填写'),
     ).toBeVisible();
     await csv.fill(
-      `房间编号,日期,开始,结束\nLIB-A1,${first},10:00,11:00\nLIB-A1,${second},10:00,11:00`,
+      `资源编号,日期,开始,结束\nLIB-A1,${first},10:00,11:00\nLIB-A1,${second},10:00,11:00`,
     );
     await page.getByRole('button', { name: '预览', exact: true }).click();
     await expect(page.getByText('2 个场次可以加入清单')).toBeVisible();

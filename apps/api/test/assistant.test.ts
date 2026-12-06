@@ -255,7 +255,11 @@ describe('booking assistant', () => {
         duration: 90,
         campus: 'east',
       }),
-      { role: 'tool', tool_call_id: 'call_6', content: 'No room was free for that search.' },
+      {
+        role: 'tool',
+        tool_call_id: 'call_6',
+        content: 'No options were shown for that search.',
+      },
     ]);
     expect(messages[0]?.content).toContain('Today is 2026-12-07 (Monday)');
     expect(messages[0]?.content).toContain('projector = 投影仪 / Projector');
@@ -422,6 +426,7 @@ describe('picking by the room descriptions', () => {
     earliest: '08:00',
     latest: '11:00',
     tags: ['piano'],
+    resource: '琴房',
     keywords: ['安静', ' 安静 ', '钢琴'],
   };
   beforeAll(async () => {
@@ -472,6 +477,7 @@ describe('picking by the room descriptions', () => {
     expect(res.statusCode, res.body).toBe(200);
     const reply = res.json<AssistantReply>();
     if (reply.kind !== 'results') throw new Error(res.body);
+    expect(reply.query.resource).toBe('琴房');
     expect(reply.query.keywords).toEqual(['安静', '钢琴']);
     // The model's order, without numbers it was not given or gave twice.
     expect(reply.options.map((o) => [o.room.id, o.start])).toEqual([
@@ -496,7 +502,7 @@ describe('picking by the room descriptions', () => {
     const sent = JSON.parse(result?.content ?? '') as {
       options: {
         n: number;
-        room: string;
+        resource: string;
         time: string;
         description?: string;
         descriptionEn?: string;
@@ -504,7 +510,7 @@ describe('picking by the room descriptions', () => {
     };
     // Rooms that mention the keywords first, then the smaller ones; listed by time.
     const [q, r, h] = await Promise.all([codeOf(quiet), codeOf(road), codeOf(hall)]);
-    expect(sent.options.map((o) => [o.n, o.room, o.time])).toEqual([
+    expect(sent.options.map((o) => [o.n, o.resource, o.time])).toEqual([
       [1, q, '08:00-09:30'],
       [2, r, '08:00-09:30'],
       [3, h, '08:00-09:30'],
@@ -514,8 +520,8 @@ describe('picking by the room descriptions', () => {
     ]);
     expect(sent.options[0]).toMatchObject({
       name: '琴房甲',
-      seats: 10,
-      equipment: ['钢琴 / Piano'],
+      capacity: 10,
+      amenities: ['钢琴 / Piano'],
       description: '安静的琴房，有一台立式钢琴。',
       descriptionEn: 'A quiet practice room with an upright piano.',
     });
@@ -533,8 +539,10 @@ describe('picking by the room descriptions', () => {
     const user = await signIn(t);
     const ask = async (...second: (Record<string, unknown> | number)[]) => {
       fake.replies.length = 0;
-      fake.replies.push(toolCall(search), ...second);
-      const res = await user.client.post(`${API}/assistant`, { message: '明天上午琴房' });
+      fake.replies.push(toolCall({ ...search, resource: null }), ...second);
+      const res = await user.client.post(`${API}/assistant`, {
+        message: '明天上午想找个有钢琴的地方，最好安静',
+      });
       expect(res.statusCode, res.body).toBe(200);
       const reply = res.json<AssistantReply>();
       if (reply.kind !== 'results') throw new Error(res.body);
@@ -564,6 +572,45 @@ describe('picking by the room descriptions', () => {
     });
   });
 
+  it('only offers a verified resource when the model cannot pick', async () => {
+    const user = await signIn(t);
+    const when = { day: '2026-12-08', earliest: '13:00', latest: '18:00', duration: 120 };
+    await w.room({ name: '显微镜实验室', description: '配备显微镜的教室。' });
+    const ask = async (
+      args: Record<string, unknown>,
+      second: Record<string, unknown> | number = 503,
+    ) => {
+      fake.replies.push(toolCall({ ...when, ...args }), second);
+      const res = await user.client.post(`${API}/assistant`, { message: '明天下午用两小时显微镜' });
+      expect(res.statusCode, res.body).toBe(200);
+      const reply = res.json<AssistantReply>();
+      if (reply.kind !== 'results') throw new Error(res.body);
+      return { rooms: reply.options.map((o) => o.room.id), message: reply.message };
+    };
+    expect(await ask({ keywords: ['显微镜'] })).toEqual({ rooms: [], message: null });
+    expect(await ask({ resource: '显微镜' }, textReply('推荐显微镜实验室。'))).toEqual({
+      rooms: [],
+      message: null,
+    });
+    const scope = await w.room({
+      code: 'OPT-01',
+      name: '显微镜',
+      nameEn: 'Microscope',
+      capacity: 1,
+    });
+    for (const args of [
+      { resource: '显微镜' },
+      { resource: 'MICROSCOPE' },
+      { resource: 'opt-01' },
+      { keywords: ['显微镜'] },
+    ]) {
+      expect(await ask(args)).toEqual({ rooms: [scope], message: null });
+    }
+    await w.room({ code: 'opt-01', name: '离心机', capacity: 1 });
+    expect(await ask({ resource: 'OPT-01' })).toEqual({ rooms: [scope], message: null });
+    expect(await ask({ resource: 'Opt-01' })).toEqual({ rooms: [], message: null });
+  });
+
   it('reminds the model of the rooms it showed and what it said about them', async () => {
     const user = await signIn(t);
     const q = await codeOf(quiet);
@@ -582,6 +629,7 @@ describe('picking by the room descriptions', () => {
             duration: null,
             tags: ['piano'],
             campus: null,
+            resource: '琴房',
             keywords: ['安静'],
           },
           shown: [
@@ -606,12 +654,13 @@ describe('picking by the room descriptions', () => {
       'user',
     ]);
     expect(JSON.parse(messages[2]?.tool_calls?.[0]?.function.arguments ?? '')).toMatchObject({
+      resource: '琴房',
       keywords: ['安静'],
     });
     expect(messages[3]?.content).toBe(
-      `Options shown to the person: ${q.toLowerCase()} 08:00-09:30 (琴房甲, 10 seats: 安静的琴房，有一台立式钢琴。); ` +
+      `Options shown to the person: ${q.toLowerCase()} 08:00-09:30 (琴房甲, capacity 10: 安静的琴房，有一台立式钢琴。); ` +
         `${q} 09:30-11:00; GONE-1 08:00-09:30; ` +
-        'Road-B 08:00-09:30 (琴房乙, 6 seats: 靠近马路，白天较吵。); ROAD-B 09:30-11:00.',
+        'Road-B 08:00-09:30 (琴房乙, capacity 6: 靠近马路，白天较吵。); ROAD-B 09:30-11:00.',
     );
     expect(messages[4]).toEqual({ role: 'assistant', content: '琴房甲的简介写着安静。' });
   });

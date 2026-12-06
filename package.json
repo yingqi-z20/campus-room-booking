@@ -2,7 +2,7 @@
   "name": "rooms",
   "private": true,
   "license": "Apache-2.0",
-  "description": "空间预约系统（Campus room booking）",
+  "description": "校园资源预约系统（Campus Resource Booking）",
   "type": "module",
   "packageManager": "pnpm@11.28.8",
   "engines": {

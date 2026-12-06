@@ -1,5 +1,6 @@
 import { addDays, clock, weekday, zonedClock, type Candidate, type Span } from '@rooms/shared';
 import {
+  AssistantResourceTerm,
   Day,
   MAX_KEYWORDS,
   type AssistantOption,
@@ -14,7 +15,7 @@ import type { Actor } from '../../http/request.ts';
 import { AppError } from '../../lib/errors.ts';
 import { rateCount, rateHit } from '../auth/rate-limit.ts';
 import { loadEvalContext } from '../bookings/context.ts';
-import { evaluateRows } from '../bookings/evaluate.ts';
+import { evaluateRows, type EvaluatedRow } from '../bookings/evaluate.ts';
 import { keyedRoomCodes, roomCodeKey } from '../rooms/codes.ts';
 import { hasAllTags } from '../rooms/queries.ts';
 import { loadScheduleBook } from '../schedule/book.ts';
@@ -66,6 +67,7 @@ const ToolArgs = z.object({
   duration: z.coerce.number().int().min(1).max(1440).optional(),
   tags: z.array(z.string().max(64)).max(20).optional(),
   campus: z.string().max(64).optional(),
+  resource: AssistantResourceTerm,
   keywords: z.array(z.string().max(200)).max(50).optional(),
 });
 
@@ -94,13 +96,17 @@ function searchSpec(tags: readonly Entry[], campuses: readonly Entry[]): ToolSpe
   return {
     name: SEARCH_TOOL,
     description:
-      'Finds rooms that are open and free for the whole span, using the real opening hours, ' +
-      "bookings and booking rules. Returns numbered options with each room's description.",
+      'Finds bookable resources for the whole time span using opening hours, bookings and ' +
+      'booking rules. Returns numbered options with resource names and descriptions.',
     parameters: {
       type: 'object',
       properties: {
         day: { type: 'string', description: 'Date in campus time, YYYY-MM-DD' },
-        attendees: { type: 'integer', minimum: 1, description: 'Number of people (seats)' },
+        attendees: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Number of people using the resource',
+        },
         earliest: { type: 'string', description: 'Earliest start, 24-hour HH:MM' },
         latest: { type: 'string', description: 'Latest end, 24-hour HH:MM' },
         duration: {
@@ -108,19 +114,25 @@ function searchSpec(tags: readonly Entry[], campuses: readonly Entry[]): ToolSpe
           minimum: 1,
           description: 'Minutes needed in one go; omit for a single period',
         },
-        tags: { type: 'array', items: codes(tags), description: 'Required equipment codes' },
+        tags: { type: 'array', items: codes(tags), description: 'Codes of required amenities' },
         campus: { ...codes(campuses), description: 'Campus code, only if the person named one' },
+        resource: {
+          type: ['string', 'null'],
+          maxLength: 120,
+          description:
+            'The name, type or code of the resource to book, in the language of the catalog. ' +
+            'Use null when only a time, group size, amenities or preferences were requested.',
+        },
         keywords: {
           type: 'array',
           items: { type: 'string' },
           maxItems: MAX_KEYWORDS,
           description:
-            'Short words for needs the equipment list does not cover (piano, quiet, ' +
-            'wheelchair access), in the language of the room descriptions (usually Chinese). ' +
-            'Rooms whose name or description mentions them come first.',
+            'Additional preferences without a matching amenity tag, in the language of the catalog ' +
+            '(usually Chinese). Resources whose name or description mentions these come first.',
         },
       },
-      required: ['day'],
+      required: ['day', 'resource'],
     },
   };
 }
@@ -164,25 +176,26 @@ function systemPrompt(today: string, tags: readonly Entry[], campuses: readonly 
       ? entries.map((e) => `${e.code} = ${e.name}${e.name_en ? ` / ${e.name_en}` : ''}`).join('; ')
       : '(none)';
   return [
-    'You help people at a university find a room to book. Turn their request into one call',
-    'of the find_rooms tool. Dates and times are campus local time.',
+    'You help people book rooms, equipment, sports facilities and on-site services on campus.',
+    'Turn their request into one call of find_rooms. Dates and times are campus local time.',
     `Today is ${today} (${WEEKDAY_NAMES[weekday(today) - 1] ?? ''}); this week's Monday is`,
     `${monday}, next Monday is ${addDays(monday, 7)}. Resolve relative dates against today.`,
     'If no date can be worked out, ask one short question instead of calling the tool.',
     'Defaults: 1 person; morning 08:00-12:00, afternoon 13:00-18:00, evening 18:00-22:00;',
-    'without a time of day search the whole day. Only use equipment and campus codes from',
-    'the lists below, and only when the person asks for them. For other needs (a piano,',
-    'quiet, step-free access) pass keywords instead.',
-    `Equipment: ${list(tags)}.`,
+    'without a time of day search the whole day. Put what the person wants to book in resource:',
+    'use 显微镜 for a microscope or 羽毛球场 for a badminton court. Keep any specific name or code.',
+    'For a classroom with a projector, use 教室 as the resource and the projector amenity tag.',
+    'For the projector itself, use 投影仪 as the resource. Use null for an open-ended search.',
+    'Use only the listed amenity and campus codes. Put features without a matching tag in keywords.',
+    `Amenities: ${list(tags)}.`,
     `Campuses: ${list(campuses)}.`,
-    "find_rooms returns numbered options, each with the room's description. Then call",
+    "find_rooms returns numbered options, each with the resource's name and description. Then call",
     'show_options with the numbers of up to 6 options that fit best, best first, and a',
-    'message of one or two sentences. Judge the fit by the descriptions (equipment,',
-    'atmosphere, access, house rules), but state only what they say. Leave out options whose',
-    'description goes against the request; if none fits, show none and say why. Among equal',
-    'fits prefer different rooms, then earlier times. The options are shown to the person',
-    'as cards with room, time and seats, so the message need not list them.',
-    'Only find_rooms knows which rooms are free: never name rooms or times it did not return.',
+    'message of one or two sentences. Check that the named resource fits what the person wants',
+    'to book. Base each explanation on its name, description and amenities. Leave out unsuitable options.',
+    'If none fits, show none and say why. Among equal fits prefer different resources, then',
+    'earlier times. Cards show the resource, time and capacity, so the message need not list them.',
+    'Only find_rooms knows what is available: never name resources or times it did not return.',
     'Never claim that anything was booked. Reply in the language the person writes in.',
   ].join(' ');
 }
@@ -229,33 +242,52 @@ interface CandidateRoom {
   tags: { name: string; nameEn: string | null }[];
   /** How many of the keywords the room's name or description mentions. */
   matches: number;
+  /** The requested resource can be identified without the model's judgement. */
+  fallback_match: boolean;
 }
 
 interface Found {
-  /** Best first: one option per room, then further times of the same rooms. */
-  ranked: AssistantOption[];
+  /** Bookable rows, by resource match, other keywords and time. */
+  open: EvaluatedRow[];
   rooms: Map<string, CandidateRoom>;
 }
 
 const byTime = (order: ReadonlyMap<string, number>) => (a: AssistantOption, b: AssistantOption) =>
   a.start - b.start || (order.get(a.room.id) ?? 0) - (order.get(b.room.id) ?? 0);
 
+/** Without a model pick, a mention in the description may just describe an amenity. */
+function fallbackMatch(query: AssistantQuery) {
+  // Older tool calls did not distinguish the requested resource from preferences.
+  const terms = query.resource ? [query.resource] : query.keywords;
+  if (query.resource === null || terms.length === 0) return sql`true`;
+  // As in the directory's code lookup, a case-insensitive code must identify one enabled resource.
+  return sql`(
+    select bool_and(
+      wanted.code = r.code or wanted.code_key in (
+        ${roomCodeKey(sql`r.name`)}, ${roomCodeKey(sql`coalesce(r.name_en, '')`)})
+      or (wanted.code_key = ${roomCodeKey(sql`r.code`)} and not exists (
+        select 1 from rooms other where other.enabled and other.id <> r.id
+          and ${roomCodeKey(sql`other.code`)} = wanted.code_key))
+    ) from (${keyedRoomCodes(terms)}) wanted
+  )`;
+}
+
 /**
- * Bookable options for one applicant, judged exactly like a booking preview. Rooms that
- * mention more of the keywords come first, then smaller rooms.
+ * Bookable rows for one applicant, judged exactly like a booking preview. Exact names and
+ * codes come first, followed by matches in names and descriptions.
  */
 async function search(
   q: Queryable,
   ctx: AppContext,
   userId: string,
   query: AssistantQuery,
-  limit: number,
 ): Promise<Found> {
   const tagIds = query.tags.map((t) => t.id);
-  const keywords = query.keywords.map((k) => k.toLowerCase());
+  const terms = query.resource ? [query.resource, ...query.keywords] : query.keywords;
+  const keywords = [...new Set(terms.map((k) => k.toLowerCase()))];
   const rooms = await q.query<CandidateRoom>(sql`
     select r.id, r.code, r.name, r.name_en, r.capacity, r.floor, r.description,
-           r.description_en,
+           r.description_en, ${fallbackMatch(query)} as fallback_match,
            json_build_object('id', c.id, 'code', c.code, 'name', c.name, 'nameEn', c.name_en)
              as campus,
            json_build_object('id', b.id, 'code', b.code, 'name', b.name, 'nameEn', b.name_en)
@@ -271,10 +303,10 @@ async function search(
     where r.enabled and r.capacity >= ${query.attendees}
       ${query.campus ? sql`and r.campus_id = ${query.campus.id}` : sql``}
       ${tagIds.length > 0 ? sql`and ${hasAllTags(tagIds)}` : sql``}
-    order by matches desc, r.capacity, c.sort, c.code, b.sort, b.code, r.code, r.id
+    order by fallback_match desc, matches desc, r.capacity, c.sort, c.code, b.sort, b.code, r.code, r.id
     limit ${MAX_CANDIDATE_ROOMS}`);
   const byId = new Map(rooms.map((r) => [r.id, r]));
-  if (rooms.length === 0) return { ranked: [], rooms: byId };
+  if (rooms.length === 0) return { open: [], rooms: byId };
   const book = await loadScheduleBook(
     q,
     rooms.map((r) => r.id),
@@ -286,29 +318,40 @@ async function search(
       (s) => ({ roomId: r.id, day: query.day, start: s.start, end: s.end }),
     ),
   );
-  if (rows.length === 0) return { ranked: [], rooms: byId };
+  if (rows.length === 0) return { open: [], rooms: byId };
   const now = (await q.one<{ now: Date }>(sql`select app_now() as now`))?.now ?? new Date();
   const c = await loadEvalContext(q, ctx.config.campusTz, userId, rows, query.attendees, now);
   // Each row is an alternative, not part of one batch: judge them one by one.
   const open = rows.flatMap((row) => evaluateRows([row], c)).filter((r) => r.class !== 'blocked');
   const order = new Map(rooms.map((r, i) => [r.id, i]));
+  const confirmed = (id: string) => Number(byId.get(id)?.fallback_match ?? false);
   const matches = (id: string) => byId.get(id)?.matches ?? 0;
   open.sort(
     (a, b) =>
+      confirmed(b.roomId) - confirmed(a.roomId) ||
       matches(b.roomId) - matches(a.roomId) ||
       a.start - b.start ||
       (order.get(a.roomId) ?? 0) - (order.get(b.roomId) ?? 0),
   );
-  // One option per room first, then further times.
+  return { open, rooms: byId };
+}
+
+/** One time per resource first, then further times. Apply the fallback condition before the limit. */
+function optionsByTime(found: Found, limit: number, verifiedOnly = false): AssistantOption[] {
+  const open = verifiedOnly
+    ? found.open.filter((row) => found.rooms.get(row.roomId)?.fallback_match)
+    : found.open;
   const picked: typeof open = [];
   for (const r of open) {
-    if (picked.length < limit && !picked.some((p) => p.roomId === r.roomId)) picked.push(r);
+    if (picked.length >= limit) break;
+    if (!picked.some((p) => p.roomId === r.roomId)) picked.push(r);
   }
   for (const r of open) {
-    if (picked.length < limit && !picked.includes(r)) picked.push(r);
+    if (picked.length >= limit) break;
+    if (!picked.includes(r)) picked.push(r);
   }
   const ranked = picked.flatMap((r): AssistantOption[] => {
-    const room = byId.get(r.roomId);
+    const room = found.rooms.get(r.roomId);
     if (!room || r.class === 'blocked') return [];
     return [
       {
@@ -330,13 +373,8 @@ async function search(
       },
     ];
   });
-  return { ranked, rooms: byId };
-}
-
-/** The options the server would show on its own: the best few, by time. */
-function defaultOptions(found: Found): AssistantOption[] {
   const order = new Map([...found.rooms.keys()].map((id, i) => [id, i]));
-  return found.ranked.slice(0, MAX_OPTIONS).sort(byTime(order));
+  return ranked.sort(byTime(order));
 }
 
 /** Bookable options for one applicant (at most `limit`), by time. */
@@ -347,9 +385,7 @@ export async function findOptions(
   query: AssistantQuery,
   limit = MAX_OPTIONS,
 ): Promise<AssistantOption[]> {
-  const found = await search(q, ctx, userId, query, limit);
-  const order = new Map([...found.rooms.keys()].map((id, i) => [id, i]));
-  return found.ranked.sort(byTime(order));
+  return optionsByTime(await search(q, ctx, userId, query), limit);
 }
 
 const cut = (text: string | null | undefined, max: number): string | undefined => {
@@ -367,15 +403,15 @@ function candidatesText(candidates: readonly AssistantOption[], found: Found): s
       const room = found.rooms.get(o.room.id);
       return {
         n: i + 1,
-        room: o.room.code,
+        resource: o.room.code,
         name: bilingual(o.room.name, o.room.nameEn),
         place: [o.room.campus.name, o.room.building.name, o.room.floor].filter(Boolean).join(', '),
-        seats: o.room.capacity,
+        capacity: o.room.capacity,
         time: `${clock(o.start)}-${clock(o.end)}`,
         approval: o.class === 'auto' ? 'confirmed at once' : 'needs approval',
         ...(o.competing > 0 ? { othersWaiting: o.competing } : {}),
         ...(room && room.tags.length > 0
-          ? { equipment: room.tags.map((t) => bilingual(t.name, t.nameEn)) }
+          ? { amenities: room.tags.map((t) => bilingual(t.name, t.nameEn)) }
           : {}),
         description: cut(room?.description, DESCRIPTION_CHARS),
         descriptionEn: cut(room?.description_en, DESCRIPTION_CHARS),
@@ -384,7 +420,7 @@ function candidatesText(candidates: readonly AssistantOption[], found: Found): s
   });
 }
 
-type PickResult = { options: AssistantOption[]; message: string | null };
+type PickResult = { options: AssistantOption[] | null; message: string | null };
 
 /**
  * The model's choice among the candidates, or null when it made none that can be used (the
@@ -396,7 +432,7 @@ export function readPick(
   candidates: readonly AssistantOption[],
 ): PickResult | null {
   const message = (s: string | null | undefined) => s?.trim().slice(0, 1000) || null;
-  if (!call) return text ? { options: [], message: message(text) } : null;
+  if (!call) return text ? { options: null, message: message(text) } : null;
   if (call.name !== PICK_TOOL) return null;
   const args = PickArgs.safeParse(call.args);
   if (!args.success) return null;
@@ -457,6 +493,7 @@ function historyMessages(
       ...(q.duration === null ? {} : { duration: q.duration }),
       ...(q.tags.length > 0 ? { tags: q.tags } : {}),
       ...(q.campus === null ? {} : { campus: q.campus }),
+      resource: q.resource,
       ...(q.keywords.length > 0 ? { keywords: q.keywords } : {}),
     };
     const id = `call_${i + 1}`;
@@ -467,7 +504,7 @@ function historyMessages(
       if (!room || described.has(room.code)) return slot;
       described.add(room.code);
       const about = cut(room.description || room.description_en, HISTORY_DESCRIPTION_CHARS);
-      return `${slot} (${bilingual(room.name, room.name_en)}, ${room.capacity} seats${about ? `: ${about}` : ''})`;
+      return `${slot} (${bilingual(room.name, room.name_en)}, capacity ${room.capacity}${about ? `: ${about}` : ''})`;
     });
     return [
       {
@@ -487,7 +524,7 @@ function historyMessages(
         content:
           shown.length > 0
             ? `Options shown to the person: ${shown.join('; ')}.`
-            : 'No room was free for that search.',
+            : 'No options were shown for that search.',
       },
       ...(turn.note ? [{ role: 'assistant' as const, content: turn.note }] : []),
     ];
@@ -584,17 +621,21 @@ export async function advise(
     duration: a.duration ?? null,
     tags: pickedTags.map(ref),
     campus: campus ? ref(campus) : null,
-    keywords: cleanKeywords(a.keywords),
+    resource: a.resource,
+    keywords: cleanKeywords(a.keywords).filter(
+      (word) => word.toLowerCase() !== a.resource?.toLowerCase(),
+    ),
   };
-  const found = await search(ctx.db, ctx, actor.userId, query, MAX_CANDIDATES);
-  const order = new Map([...found.rooms.keys()].map((id, i) => [id, i]));
-  const candidates = [...found.ranked].sort(byTime(order));
+  const found = await search(ctx.db, ctx, actor.userId, query);
+  const candidates = optionsByTime(found, MAX_CANDIDATES);
   const logged = { day: query.day, from: clock(earliest), to: clock(latest) };
   if (candidates.length === 0) {
     log.debug({ ...logged, options: 0 }, 'assistant search');
     return { kind: 'results', query, options: [], message: null };
   }
 
+  const fallback = optionsByTime(found, MAX_OPTIONS, true);
+  const allCandidatesVerified = candidates.every((o) => found.rooms.get(o.room.id)?.fallback_match);
   let pick: PickResult | null = null;
   const left = deadline - Date.now();
   if (left >= MIN_PICK_ROUND_MS) {
@@ -624,15 +665,16 @@ export async function advise(
         [...tools, PICK_SPEC],
         Math.min(TIMEOUT_MS, left),
       );
-      pick = readPick(second.call, second.text, candidates);
-      // A plain-text answer comments on the server's choice.
-      if (pick && !second.call) pick = { options: defaultOptions(found), message: pick.message };
+      // A text-only reply can refer to candidates that are excluded from the fallback.
+      if (second.call || allCandidatesVerified) {
+        pick = readPick(second.call, second.text, candidates);
+      }
     } catch (err) {
       if (!(err instanceof AppError) || err.code !== 'UPSTREAM_FAILED') throw err;
     }
   }
   if (!pick) log.info({ ...logged }, 'assistant pick round failed, showing the default options');
-  const options = pick?.options ?? defaultOptions(found);
+  const options = pick?.options ?? fallback;
   log.debug(
     { ...logged, candidates: candidates.length, options: options.length, picked: pick !== null },
     'assistant search',

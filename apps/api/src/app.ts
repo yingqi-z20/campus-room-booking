@@ -108,7 +108,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   });
   await app.register(swagger, {
     openapi: {
-      info: { title: 'Space Booking API', version: '1.0.0' },
+      info: { title: 'Campus Resource Booking API', version: '1.0.0' },
       servers: [{ url: config.origin }],
       security: [{ session: [] }],
       components: {
