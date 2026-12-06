@@ -49,7 +49,7 @@ Docker 部署中，数据库就绪后先运行 `migrate`。它失败时查看 `d
 
 ## 数据库
 
-业务库需要 PostgreSQL 18 和 UTF-8 编码。升级前可在目标库执行 `SHOW server_encoding`，预期为 `UTF8`。迁移、API 和 worker 启动时都会检查此值。已有其他编码的库需先导出数据，恢复到新的 UTF-8 库，核对后再切换连接。对于 `SQL_ASCII` 旧库，先确认文本实际使用的编码，再转换数据。
+业务库需要支持 ICU 的 PostgreSQL 18 和 UTF-8 编码。资源目录的编号与名称使用迁移创建的 ICU 排序规则，数据库可沿用自己的默认区域设置。升级前可在目标库执行 `SHOW server_encoding`，预期为 `UTF8`。迁移、API 和 worker 启动时都会检查此值。已有其他编码的库需先导出数据，恢复到新的 UTF-8 库，核对后再切换连接。对于 `SQL_ASCII` 旧库，先确认文本实际使用的编码，再转换数据。
 
 建库示例见 [README](../README.md#本机开发)。如果模板库的区域设置只支持其他编码，手动建库时可用 `createdb --locale=C -T template0 -E UTF8 库名`，也可指定系统已安装的 UTF-8 区域设置。
 

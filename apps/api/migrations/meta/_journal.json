@@ -8,6 +8,13 @@
       "when": 1796406012414,
       "tag": "0000_initial",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796568378394,
+      "tag": "0001_directory_collations",
+      "breakpoints": true
     }
   ]
 }

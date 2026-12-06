@@ -1,6 +1,11 @@
 import { addDays, clock, isValidDay, mondayOf, parseClock } from '@rooms/shared';
-import type { CatalogResponse, RoomListQuery, RoomSummary } from '@rooms/shared/contracts';
-import { Building2, ListPlus, MapPin, Search, SearchX, Star, Users, X } from 'lucide-react';
+import {
+  ROOM_LIST_SORTS,
+  type CatalogResponse,
+  type RoomListQuery,
+  type RoomSummary,
+} from '@rooms/shared/contracts';
+import { Building2, ListPlus, MapPin, Search, SearchX, Users, X } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { useFormat } from '../../i18n/format.ts';
@@ -11,6 +16,7 @@ import { Badge } from '../../ui/badge.tsx';
 import { Button, cn, LinkButton } from '../../ui/button.tsx';
 import { Field, Input, Select, Switch } from '../../ui/field.tsx';
 import { EmptyState, PageHeader, QueryView } from '../../ui/layout.tsx';
+import { Rating } from '../../ui/stars.tsx';
 import { Pager } from '../../ui/table.tsx';
 import { CartBar } from '../booking/cart-bar.tsx';
 import { useCatalog, useRooms } from './api.ts';
@@ -19,7 +25,17 @@ import { useLocationOf, type RoomLinkState } from './room-page.tsx';
 const PAGE_SIZE = 24;
 
 type Param =
-  'q' | 'campus' | 'building' | 'department' | 'seats' | 'tags' | 'day' | 'start' | 'end' | 'page';
+  | 'q'
+  | 'campus'
+  | 'building'
+  | 'department'
+  | 'seats'
+  | 'tags'
+  | 'day'
+  | 'start'
+  | 'end'
+  | 'sort'
+  | 'page';
 
 interface FreeSpan {
   day: string;
@@ -89,6 +105,8 @@ function Directory({ catalog }: { catalog: CatalogResponse }) {
   const seats = Number(params.get('seats') ?? '');
   const minCapacity = Number.isInteger(seats) && seats > 0 ? Math.min(seats, 100_000) : undefined;
   const q = (params.get('q') ?? '').trim().slice(0, 100);
+  const requestedSort = params.get('sort');
+  const sort = ROOM_LIST_SORTS.find((value) => value === requestedSort) ?? 'default';
   const page = Math.max(1, Math.min(10_000, Number.parseInt(params.get('page') ?? '1', 10) || 1));
   const day = params.get('day') ?? '';
   const start = params.get('start') ?? '';
@@ -116,6 +134,8 @@ function Directory({ catalog }: { catalog: CatalogResponse }) {
   const query: RoomListQuery = {
     page,
     pageSize: PAGE_SIZE,
+    ...(sort !== 'default' ? { sort } : {}),
+    ...(sort === 'nameAsc' || sort === 'nameDesc' ? { sortLocale: format.locale } : {}),
     ...(q ? { q } : {}),
     ...(campusId ? { campusId } : {}),
     ...(buildingId ? { buildingId } : {}),
@@ -132,7 +152,7 @@ function Directory({ catalog }: { catalog: CatalogResponse }) {
   const clearAll = () => {
     for (const field of [search, seatsField, dayField, startField, endField]) field.reset();
     setTimeOn(false);
-    setParams(new URLSearchParams(), { replace: true });
+    setParams(sort === 'default' ? {} : { sort }, { replace: true });
   };
   const showSpan = (next: Record<'day' | 'start' | 'end', string>) => {
     dayField.reset(next.day);
@@ -324,20 +344,36 @@ function Directory({ catalog }: { catalog: CatalogResponse }) {
         </div>
       </section>
 
-      <div className="mb-3 flex min-h-8 flex-wrap items-center justify-between gap-2">
-        <p className="text-sm text-muted" aria-live="polite">
-          {rooms.data ? t('rooms.directory.results', { count: rooms.data.total }) : null}
-        </p>
-        {filtered ? (
-          <Button
-            size="sm"
-            variant="quiet"
-            icon={<X className="size-4" aria-hidden />}
-            onClick={clearAll}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-sm text-muted" aria-live="polite">
+            {rooms.data ? t('rooms.directory.results', { count: rooms.data.total }) : null}
+          </p>
+          {filtered ? (
+            <Button
+              size="sm"
+              variant="quiet"
+              icon={<X className="size-4" aria-hidden />}
+              onClick={clearAll}
+            >
+              {t('rooms.directory.clearFilters')}
+            </Button>
+          ) : null}
+        </div>
+        <label className="flex max-w-full items-center gap-2 text-sm text-muted">
+          <span className="shrink-0">{t('rooms.directory.sortLabel')}</span>
+          <Select
+            className="w-auto"
+            value={sort}
+            onChange={(e) => update({ sort: e.target.value === 'default' ? null : e.target.value })}
           >
-            {t('rooms.directory.clearFilters')}
-          </Button>
-        ) : null}
+            {ROOM_LIST_SORTS.map((value) => (
+              <option key={value} value={value}>
+                {t(`rooms.directory.sort.${value}`)}
+              </option>
+            ))}
+          </Select>
+        </label>
       </div>
 
       <QueryView query={rooms}>
@@ -484,24 +520,5 @@ function RoomCard({
         </div>
       </div>
     </article>
-  );
-}
-
-function Rating({ rating }: { rating: RoomSummary['rating'] }) {
-  const { t } = useI18n();
-  const format = useFormat();
-  if (rating.average === null || rating.count === 0) {
-    return <span className="shrink-0 pt-0.5 text-xs text-faint">{t('rooms.card.noRating')}</span>;
-  }
-  const score = format.number(Math.round(rating.average * 10) / 10);
-  return (
-    <span className="flex shrink-0 items-center gap-1 text-sm text-ink">
-      <Star className="size-4 fill-warm text-warm" aria-hidden />
-      <span className="sr-only">{t('rooms.card.rating', { score, count: rating.count })}</span>
-      <span className="tabular-nums" aria-hidden>
-        {score}
-        <span className="ml-0.5 text-xs text-muted">({rating.count})</span>
-      </span>
-    </span>
   );
 }

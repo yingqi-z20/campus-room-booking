@@ -1,4 +1,5 @@
 import { mondayOf } from '@rooms/shared';
+import { AssistantInfoReply } from '@rooms/shared/contracts';
 import type {
   AssistantOption,
   AssistantQuery,
@@ -30,7 +31,7 @@ import {
 import { Link } from 'react-router';
 import { toast } from 'sonner';
 import { NotFound } from '../../app/guards.tsx';
-import { useSite } from '../../app/session.tsx';
+import { useSite, useUser } from '../../app/session.tsx';
 import { useFormat } from '../../i18n/format.ts';
 import { useI18n } from '../../i18n/index.ts';
 import { errorMessage } from '../../lib/errors.ts';
@@ -39,6 +40,7 @@ import { Badge } from '../../ui/badge.tsx';
 import { Button, LinkButton, cn } from '../../ui/button.tsx';
 import { Textarea } from '../../ui/field.tsx';
 import { Notice, PageHeader } from '../../ui/layout.tsx';
+import { Rating } from '../../ui/stars.tsx';
 import {
   CART_LIMIT,
   coveringRow,
@@ -49,7 +51,8 @@ import {
 } from '../booking/cart.ts';
 import { useLocationOf, type RoomLinkState } from '../rooms/room-page.tsx';
 import { useAskAssistant } from './api.ts';
-import { historyTurn } from './history.ts';
+import { conversationHistory, historyTurn } from './history.ts';
+import { InfoCards } from './info-cards.tsx';
 
 type Turn =
   | { id: number; role: 'user'; text: string }
@@ -65,7 +68,6 @@ function resultHeading(t: ReturnType<typeof useI18n>['t'], reply: SearchResult):
 const STORAGE_KEY = 'rooms.assistant.v1';
 /** Turns kept on screen and in this tab; the server reads only the last few. */
 const MAX_TURNS = 20;
-const MAX_HISTORY = 8;
 const MAX_MESSAGE = 1000;
 const PENDING_ID = 'assistant-pending';
 
@@ -76,6 +78,7 @@ const isReply = (value: unknown): value is AssistantReply => {
   if (typeof value !== 'object' || value === null) return false;
   const r = value as { kind?: unknown; message?: unknown; query?: unknown; options?: unknown };
   if (r.kind === 'clarify') return r.message === null || typeof r.message === 'string';
+  if (r.kind === 'info') return AssistantInfoReply.safeParse(value).success;
   return (
     r.kind === 'results' &&
     typeof r.query === 'object' &&
@@ -132,14 +135,16 @@ function saveTurns(turns: readonly Turn[]) {
 function historyOf(
   turns: readonly Turn[],
   t: ReturnType<typeof useI18n>['t'],
-): AssistantRequest['history'] {
-  return turns.slice(-MAX_HISTORY).map((turn) => {
-    if (turn.role === 'user') return { role: 'user', content: turn.text };
-    const fallback = t(
-      turn.reply.kind === 'clarify' ? 'assistant.clarifyFallback' : 'assistant.unconfirmed',
-    );
-    return historyTurn(turn.reply, fallback);
-  });
+): Pick<AssistantRequest, 'history' | 'earlierLists'> {
+  return conversationHistory(
+    turns.map((turn) => {
+      if (turn.role === 'user') return { role: 'user', content: turn.text };
+      const fallback = t(
+        turn.reply.kind === 'clarify' ? 'assistant.clarifyFallback' : 'assistant.unconfirmed',
+      );
+      return historyTurn(turn.reply, fallback);
+    }),
+  );
 }
 
 /** Carries the head count into the booking form, unless the person has filled it in. */
@@ -153,7 +158,8 @@ const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)'
 
 export function AssistantPage() {
   const site = useSite();
-  return site.assistant ? <Assistant /> : <NotFound />;
+  const user = useUser();
+  return site.assistant ? <Assistant key={user?.id} /> : <NotFound />;
 }
 
 function Assistant() {
@@ -181,7 +187,11 @@ function Assistant() {
     });
   }, [turns, pending]);
 
-  const send = async (raw: string) => {
+  const send = async (
+    raw: string,
+    roomInfo?: AssistantRequest['roomInfo'],
+    context: readonly Turn[] = turns,
+  ) => {
     const message = raw.trim().slice(0, MAX_MESSAGE);
     if (!message || ask.isPending) return;
     const fallback = t('assistant.clarifyFallback');
@@ -191,14 +201,21 @@ function Assistant() {
     setAnnouncement(t('assistant.thinking'));
     scrollTo.current = PENDING_ID;
     try {
-      const reply = await ask.mutateAsync({ message, history: historyOf(turns, t) });
+      const reply = await ask.mutateAsync({ message, roomInfo, ...historyOf(context, t) });
       const question: Turn = { id: nextId(), role: 'user', text: message };
       const answer: Turn = { id: nextId(), role: 'assistant', reply };
       setTurns((prev) => [...prev, question, answer].slice(-MAX_TURNS));
       setAnnouncement(
         reply.kind === 'clarify'
           ? (reply.message ?? fallback)
-          : [reply.message, resultHeading(t, reply)].filter(Boolean).join(' '),
+          : [
+              reply.message,
+              reply.kind === 'info'
+                ? t(`assistant.info.${reply.facts.topic}`)
+                : resultHeading(t, reply),
+            ]
+              .filter(Boolean)
+              .join(' '),
       );
       scrollTo.current = `turn-${question.id}`;
     } catch (err) {
@@ -242,19 +259,38 @@ function Assistant() {
         <Intro busy={ask.isPending} onPick={(example) => void send(example)} />
       ) : (
         <ol className="flex flex-col gap-5" aria-label={t('assistant.conversation')}>
-          {turns.map((turn) =>
-            turn.role === 'user' ? (
-              <Question key={turn.id} id={`turn-${turn.id}`} text={turn.text} />
-            ) : (
+          {turns.map((turn, index) => {
+            if (turn.role === 'user') {
+              return <Question key={turn.id} id={`turn-${turn.id}`} text={turn.text} />;
+            }
+            const { reply } = turn;
+            return (
               <Answer key={turn.id}>
-                {turn.reply.kind === 'clarify' ? (
-                  <Bubble>{turn.reply.message ?? t('assistant.clarifyFallback')}</Bubble>
+                {reply.kind === 'clarify' ? (
+                  <Bubble>{reply.message ?? t('assistant.clarifyFallback')}</Bubble>
+                ) : reply.kind === 'info' ? (
+                  <div className="flex flex-col gap-3">
+                    {reply.message && <Bubble>{reply.message}</Bubble>}
+                    <InfoCards
+                      facts={reply.facts}
+                      busy={ask.isPending}
+                      onChoose={(term, code) => {
+                        if (reply.query.topic !== 'rooms') return;
+                        const resources = reply.query.resources.map((r) => (r === term ? code : r));
+                        void send(
+                          t('assistant.info.choose', { code }),
+                          { ...reply.query, resources },
+                          turns.slice(0, index + 1),
+                        );
+                      }}
+                    />
+                  </div>
                 ) : (
-                  <Results reply={turn.reply} />
+                  <Results reply={reply} />
                 )}
               </Answer>
-            ),
-          )}
+            );
+          })}
           {pending !== null ? (
             <>
               <Question text={pending} />
@@ -292,6 +328,7 @@ function Intro({ busy, onPick }: { busy: boolean; onPick: (example: string) => v
     t('assistant.intro.example1'),
     t('assistant.intro.example2'),
     t('assistant.intro.example3'),
+    t('assistant.intro.example4'),
   ];
   return (
     <section
@@ -434,6 +471,10 @@ function QuerySummary({ query }: { query: AssistantQuery }) {
     ...query.tags.map((tag) => format.name(tag)),
     query.campus ? format.name(query.campus) : null,
     query.resource ? t('assistant.query.keyword', { word: query.resource }) : null,
+    query.highestRated ? t('assistant.query.highestRated') : null,
+    query.minRating !== undefined
+      ? t('assistant.query.minRating', { score: format.number(query.minRating) })
+      : null,
     ...query.keywords.map((word) => t('assistant.query.keyword', { word })),
   ].filter((term) => term !== null);
   return (
@@ -513,6 +554,7 @@ function RoomOptions({
         <Users className="size-4 shrink-0" aria-hidden />
         {t('rooms.card.capacity', { count: room.capacity })}
       </p>
+      {room.rating && <Rating rating={room.rating} />}
       <div className="mt-auto border-t border-line pt-3">
         <p className="flex items-center gap-1.5 text-xs text-muted">
           <Clock className="size-3.5 shrink-0" aria-hidden />

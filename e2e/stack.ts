@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import { addDays } from './support/db.ts';
 import {
   BASE_PATH,
   CAMPUS_TZ,
@@ -156,14 +157,37 @@ function fakeModel(): void {
     req.on('end', () => {
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
         messages: { role: string; content: string }[];
+        tools?: unknown[];
       };
       const today = /Today is (\d{4}-\d{2}-\d{2})/.exec(body.messages[0]?.content ?? '')?.[1];
       const last = body.messages.at(-1);
       const text = last?.content ?? '';
       const request = body.messages.findLast((message) => message.role === 'user')?.content ?? '';
       const microscope = /显微镜|microscope/i.test(request);
+      const roomCode = /\b[A-Z]+-[A-Z0-9]+\b/.exec(request)?.[0];
+      const dayInRequest = /\d{4}-\d{2}-\d{2}/.exec(request)?.[0];
+      const previous = body.messages.findLast(
+        (m) => m.role === 'tool' && m.content.startsWith('{"shown":'),
+      );
+      const firstRoom =
+        previous &&
+        (JSON.parse(previous.content) as { shown: { resource?: string }[] }).shown[0]?.resource;
+      const resource = roomCode ?? firstRoom;
+      const lookup = (name: string, args: Record<string, unknown>) => ({
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          {
+            id: 'call_e2e_info',
+            type: 'function',
+            function: { name, arguments: JSON.stringify(args) },
+          },
+        ],
+      });
       let message: Record<string, unknown>;
-      if (last?.role === 'tool') {
+      if (!body.tools?.length && last?.role === 'user') {
+        message = { role: 'assistant', content: '查询结果如下。' };
+      } else if (last?.role === 'tool') {
         if (microscope) {
           res.writeHead(503).end('Model selection unavailable');
           return;
@@ -186,12 +210,28 @@ function fakeModel(): void {
             },
           ],
         };
+      } else if (/我.*签到/.test(text)) {
+        const day = dayInRequest ?? (today && addDays(today, 1));
+        message = lookup('get_my_bookings', { from: day, to: day, resource });
+      } else if (text.includes('同名研讨间') && text.includes('排期')) {
+        message = lookup('get_room_info', {
+          resources: ['同名研讨间', ...(roomCode ? [roomCode] : [])],
+          sections: ['calendar', 'rules'],
+          from: dayInRequest,
+          days: 2,
+        });
+      } else if (/评分|规则/.test(text)) {
+        message = lookup('get_room_info', {
+          resources: resource ? [resource] : ['教室'],
+          highestRated: text.includes('最高'),
+          sections: [text.includes('评分') ? 'rating' : 'rules'],
+        });
       } else if (today && /明天|tomorrow/i.test(text)) {
-        const day = new Date(Date.parse(`${today}T00:00:00Z`) + 86_400_000).toISOString();
+        const day = addDays(today, 1);
         const people = /(\d+)\s*(人|people|person)/i.exec(text)?.[1];
         const args = {
-          day: day.slice(0, 10),
-          resource: microscope ? '显微镜' : null,
+          day,
+          resource: microscope ? '显微镜' : (resource ?? null),
           ...(microscope ? { duration: 120 } : {}),
           ...(people ? { attendees: Number(people) } : {}),
           ...(/下午|afternoon/i.test(text) ? { earliest: '13:00', latest: '18:00' } : {}),

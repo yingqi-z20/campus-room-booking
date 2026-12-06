@@ -13,6 +13,7 @@ import { AppError } from '../../lib/errors.ts';
 import { uuidv7 } from '../../lib/ids.ts';
 import { loadAccess, recheckSchoolAdmin, requireSchoolAdmin } from '../access/access.ts';
 import { audit } from '../audit/audit.ts';
+import { roomCodeKey } from '../rooms/codes.ts';
 
 type EntryInput = z.output<typeof CatalogEntryInput>;
 type TermFields = z.output<typeof TermInput>;
@@ -33,6 +34,26 @@ export async function getCatalog(q: Queryable): Promise<CatalogResponse> {
               from terms) as terms`);
   if (!row) throw new Error('catalog query returned no row');
   return row;
+}
+
+/** Resolve each required code exactly, or by a unique case-folded match across the catalog. */
+export async function resolveTagCodes(q: Queryable, codes: readonly string[]) {
+  const requested = [...new Set(codes)];
+  if (requested.length === 0) return [];
+  const rows = await q.query<{
+    id: string;
+    code: string;
+    name: string;
+    name_en: string | null;
+  }>(sql`
+    select id, code, name, name_en from (
+      select t.id, t.code, t.name, t.name_en, input.spelling, input.ord,
+             count(*) over (partition by input.ord) as matches
+      from unnest(${sql.param(requested)}::text[]) with ordinality as input(spelling, ord)
+      join tags t on ${roomCodeKey(sql`t.code`)} = ${roomCodeKey(sql`input.spelling`)}
+    ) candidates where code = spelling or matches = 1 order by ord`);
+  if (rows.length !== requested.length) return null;
+  return [...new Map(rows.map((row) => [row.id, row])).values()];
 }
 
 const counted = (table: string, column: string, where = '') =>

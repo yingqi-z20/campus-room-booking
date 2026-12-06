@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { test as base, expect, type BrowserContext, type Page } from '@playwright/test';
 import { StackDb } from './db.ts';
 import { IDP_ISSUER, IDP_PASSPHRASE, type StackName } from './stacks.ts';
@@ -97,7 +98,19 @@ export const test = base.extend<Fixtures, WorkerFixtures & Options>({
   signIn: async ({ page }, use) => {
     await use(async (username, target = page) => {
       await target.goto('login');
-      await target.getByRole('button', { name: /统一身份认证|University SSO/ }).click();
+      const [start] = await Promise.all([
+        target.waitForResponse((response) =>
+          new URL(response.url()).pathname.endsWith('/auth/sso/start'),
+        ),
+        target.getByRole('button', { name: /统一身份认证|University SSO/ }).click(),
+      ]);
+      // All browser contexts share an IP and count toward the same SSO limit.
+      if (start.status() === 429) {
+        const seconds = Number(await start.headerValue('retry-after'));
+        expect(seconds, 'SSO rate limit retry interval').toBeGreaterThan(0);
+        await delay(seconds * 1000);
+        await target.goto(start.url());
+      }
       await target.waitForURL(`${IDP_ISSUER}/**`);
       await target.locator('input[name=passphrase]').fill(IDP_PASSPHRASE);
       await target.locator(`input[name=account][value="${username}"]`).check();

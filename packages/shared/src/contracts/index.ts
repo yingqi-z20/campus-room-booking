@@ -12,4 +12,5 @@ export * from './users.ts';
 export * from './imports.ts';
 export * from './audit.ts';
 export * from './assistant.ts';
+export * from './assistant-info.ts';
 export * from './system.ts';

@@ -6,6 +6,7 @@ import {
   DaySlots,
   Id,
   Instant,
+  LocaleSchema,
   LongText,
   Minute,
   OptionalText,
@@ -126,11 +127,25 @@ export type RoomDetail = z.infer<typeof RoomDetail>;
 
 export const ROOM_SCOPES = ['bookable', 'managed', 'editable'] as const;
 
+export const ROOM_LIST_SORTS = [
+  'default',
+  'capacityAsc',
+  'capacityDesc',
+  'ratingDesc',
+  'nameAsc',
+  'nameDesc',
+  'codeAsc',
+  'codeDesc',
+] as const;
+
 /** Each of a stored code's 64 characters can fold to up to three, including combining marks. */
 export const RoomCodeSpelling = RequiredText(64 * 3);
 export const MAX_ROOM_LOOKUP_CODES = 100;
 
 export const RoomListQuery = PageQuery.extend({
+  sort: z.enum(ROOM_LIST_SORTS).default('default'),
+  /** Interface language for name ordering. Defaults to the reader's language. */
+  sortLocale: LocaleSchema.optional(),
   q: Text(100).optional(),
   campusId: Id.optional(),
   buildingId: Id.optional(),

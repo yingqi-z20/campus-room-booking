@@ -6,13 +6,16 @@ import {
   type CalendarResponse,
   type RoomCodeMatches,
   type RoomDetail,
+  RoomListQuery,
   type RoomPage,
 } from '@rooms/shared/contracts';
+import type { SQL } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { sql } from '../src/db/client.ts';
+import { sql, type Queryable } from '../src/db/client.ts';
 import { randomToken } from '../src/lib/ids.ts';
+import { listRooms } from '../src/modules/rooms/queries.ts';
 import {
   API,
   errorCode,
@@ -262,6 +265,95 @@ describe('room records', () => {
 });
 
 describe('room list and calendar', () => {
+  it('sorts the filtered directory before paging and breaks ties in catalog order', async () => {
+    const two = await w.room({ code: 'A-2', name: '北京教室', nameEn: 'Zulu', capacity: 40 });
+    const ten = await w.room({ code: 'A-10', name: '上海教室', nameEn: 'Alpha', capacity: 10 });
+    const padded = await w.room({ code: 'A-02', name: '北京教室', capacity: 40 });
+    const url = `${API}/rooms?ids=${two},${ten},${padded}`;
+    const page = async (query: string) => {
+      const res = await user.client.get(`${url}&${query}`);
+      expect(res.statusCode, res.body).toBe(200);
+      const { items, total } = res.json<RoomPage>();
+      return { ids: items.map((r) => r.id), total };
+    };
+    for (const [query, ids] of [
+      ['', [padded, ten, two]],
+      ['sort=capacityAsc', [ten, padded, two]],
+      ['sort=capacityDesc', [padded, two, ten]],
+      ['sort=nameAsc', [padded, two, ten]],
+      ['sort=nameDesc', [ten, padded, two]],
+      ['sort=nameAsc&sortLocale=en', [ten, two, padded]],
+      ['sort=nameDesc&sortLocale=en', [padded, two, ten]],
+      ['sort=codeAsc', [padded, two, ten]],
+      ['sort=codeDesc', [ten, padded, two]],
+      ['sort=codeAsc&pageSize=1&page=2', [two]],
+      ['sort=capacityDesc&pageSize=1&page=2', [two]],
+      ['sort=capacityAsc&pageSize=1&page=4', []],
+    ] as const) {
+      expect(await page(query), query).toEqual({ ids, total: 3 });
+    }
+    expect(errorCode(await user.client.get(`${url}&sort=unknown`))).toBe('VALIDATION_FAILED');
+
+    await t.ctx.db.query(sql`
+      insert into room_day_exceptions (room_id, day, slots) values (${padded}, '2026-12-08', '[]')`);
+    const free = 'day=2026-12-08&start=480&end=570&pageSize=1';
+    expect(await page(free)).toEqual({ ids: [ten], total: 2 });
+    expect(await page(`${free}&sort=capacityDesc`)).toEqual({ ids: [two], total: 2 });
+    expect(await page(`${free}&sort=codeAsc&page=2`)).toEqual({ ids: [ten], total: 2 });
+  });
+
+  it('sorts all 20,001 open rooms while fetching only the requested page', async () => {
+    await t.ctx.db.tx(async (tx) => {
+      await tx.query(sql`savepoint large_directory`);
+      const { campusId, buildingId, departmentId } = await seedCatalog(tx);
+      await tx.query(sql`
+        with created as (
+          insert into rooms (id, code, name, campus_id, building_id, department_id, capacity, qr_token)
+          select uuidv7(), 'SCALE-' || lpad(n::text, 5, '0'), '教室' || n,
+                 ${campusId}, ${buildingId}, ${departmentId}, n, 'qr-scale-' || n
+          from generate_series(1, 20001) n returning id
+        )
+        insert into room_template_assignments (room_id, effective_from, template_id)
+        select id, ${TODAY}, ${w.templateId} from created`);
+      const rowCounts: number[] = [];
+      const measured: Queryable = {
+        async query<T extends object>(statement: SQL) {
+          const rows = await tx.query<T>(statement);
+          rowCounts.push(rows.length);
+          return rows;
+        },
+        one: tx.one.bind(tx),
+      };
+      const available = RoomListQuery.parse({
+        campusId,
+        day: TODAY,
+        start: 500,
+        end: 600,
+        sort: 'capacityDesc',
+        pageSize: 1,
+      });
+      const highest = await listRooms(measured, user.userId, available);
+      expect(highest.total).toBe(20001);
+      expect(highest.items.map((r) => r.capacity)).toEqual([20001]);
+      for (const sort of ['codeAsc', 'nameAsc'] as const) {
+        const page = await listRooms(
+          measured,
+          user.userId,
+          RoomListQuery.parse({
+            campusId,
+            sort,
+            page: 2,
+            pageSize: 24,
+          }),
+        );
+        expect(page.total).toBe(20001);
+        expect(page.items).toHaveLength(24);
+      }
+      expect(Math.max(...rowCounts)).toBe(24);
+      await tx.query(sql`rollback to savepoint large_directory`);
+    });
+  });
+
   it('resolves CSV spellings to an exact or uniquely case-folded bookable room', async () => {
     const lower = await w.room({ code: 'ä-room' });
     const upper = await w.room({ code: 'Ä-ROOM' });

@@ -3,6 +3,68 @@ import { expect, expectNoOverflow, snap, test } from '../support/test.ts';
 const clock = (minutes: number) =>
   `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
 
+test('sorts across pages and keeps the choice through filtering and navigation', async ({
+  page,
+  signIn,
+  db,
+}) => {
+  await signIn('demo.student3');
+  const sort = page.getByRole('combobox', { name: '排序', exact: true });
+  const cards = page.locator('main article');
+  // The demo has 12 rooms with at least three seats. Add enough to reach a second page.
+  const extra = await db.rows<{ id: string }>(`
+    insert into rooms (id, code, name, capacity, campus_id, building_id, department_id, qr_token)
+    select uuidv7(), 'SORT-' || n, '排序测试 ' || n, 3, campus_id, building_id, department_id,
+           uuidv7()::text
+    from rooms cross join generate_series(1, 13) as n where code = 'JX-101' returning id`);
+  try {
+    await page.getByLabel('所需人数').fill('3');
+    await expect(page.getByText('共 25 项资源', { exact: true }).first()).toBeVisible();
+    await page.getByRole('button', { name: '下一页' }).click();
+    await expect(cards).toHaveCount(1);
+    await sort.selectOption('capacityDesc');
+    await expect(page).toHaveURL(
+      (url) =>
+        url.searchParams.get('sort') === 'capacityDesc' &&
+        url.searchParams.get('seats') === '3' &&
+        !url.searchParams.has('page'),
+    );
+    await expect(cards.first()).toContainText('KJ-101');
+    const sortedUrl = page.url();
+    await page.reload();
+    await expect(sort).toHaveValue('capacityDesc');
+    await expect(cards.first()).toContainText('KJ-101');
+    await cards.first().getByRole('link').click();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('科技楼报告厅');
+    await page.getByRole('main').getByRole('link', { name: '资源目录', exact: true }).click();
+    await expect(page).toHaveURL(sortedUrl);
+    await expect(sort).toHaveValue('capacityDesc');
+  } finally {
+    await db.rows('delete from rooms where id = any($1::uuid[])', [extra.map((r) => r.id)]);
+  }
+  await page.getByRole('button', { name: '清除筛选' }).click();
+  await expect(page).toHaveURL(/\?sort=capacityDesc$/);
+  await expect(page.getByText('共 14 项资源', { exact: true })).toBeVisible();
+  await expect(cards.first()).toContainText('KJ-101');
+  await sort.evaluate((select) => window.scrollBy(0, select.getBoundingClientRect().top - 120));
+  await expectNoOverflow(page);
+  await snap(page, 'directory-sort', { fullPage: false });
+
+  await sort.selectOption('nameAsc');
+  await expect(cards.first()).toContainText('多媒体教室 101');
+  await page.getByRole('button', { name: '语言' }).click();
+  await page.getByRole('menuitem', { name: 'English' }).click();
+  const englishSort = page.getByRole('combobox', { name: 'Sort by', exact: true });
+  await expect(englishSort).toHaveValue('nameAsc');
+  await expect(cards.first()).toContainText('Computer Lab 301');
+  await expectNoOverflow(page);
+  await englishSort.selectOption('default');
+  await expect(page).toHaveURL((url) => !url.search);
+  await page.getByRole('button', { name: 'Language' }).click();
+  await page.getByRole('menuitem', { name: '中文' }).click();
+  await expect(sort).toHaveValue('default');
+});
+
 test('keeps a time typed digit by digit', async ({ page, signIn, phone }) => {
   test.skip(phone, 'typing into the parts of a native time field is a keyboard habit');
   await signIn('demo.student3');

@@ -67,7 +67,11 @@ export function roomRoutes(ctx: AppContext): FastifyPluginAsyncZod {
     app.get(
       '/rooms',
       { schema: { querystring: RoomListQuery, response: { 200: RoomPage } } },
-      async (req) => listRooms(ctx.db, requireAuth(req).user.id, req.query),
+      async (req) => {
+        const viewerId = requireAuth(req).user.id;
+        const query = { ...req.query, sortLocale: req.query.sortLocale ?? req.locale };
+        return ctx.db.readSnapshot((q) => listRooms(q, viewerId, query));
+      },
     );
 
     app.post(

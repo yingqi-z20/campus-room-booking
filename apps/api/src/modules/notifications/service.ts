@@ -24,17 +24,20 @@ export async function listNotifications(
   q: Queryable,
   userId: string,
   query: z.output<typeof NotificationQuery>,
+  personal?: { id?: string },
 ): Promise<NotificationList> {
   const after = decodeCursor(query.cursor);
+  const scope = personal ? sql`and type <> 'approval_requested'` : sql``;
   const [rows, unread] = await Promise.all([
     q.query<Row>(sql`
       select id, type, payload, read_at, created_at from notifications
-      where user_id = ${userId}
+      where user_id = ${userId} ${scope}
+        ${personal?.id ? sql`and id = ${personal.id}` : sql``}
         ${query.unread ? sql`and read_at is null` : sql``}
         ${after ? sql`and (created_at, id) < (${after.at}, ${after.id})` : sql``}
       order by created_at desc, id desc limit ${query.limit + 1}`),
     q.one<{ n: number }>(sql`
-      select count(*)::int as n from notifications where user_id = ${userId} and read_at is null`),
+      select count(*)::int as n from notifications where user_id = ${userId} ${scope} and read_at is null`),
   ]);
   const page = rows.slice(0, query.limit);
   const last = page.at(-1);

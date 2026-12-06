@@ -72,9 +72,9 @@ export const mine = defineMessages(
     },
     attendance: {
       counting_one:
-        '近 {days} 天内你有 {count} 次爽约；累计 {threshold} 次将暂停预约 {restrict} 天。无法按时使用时，请在开始前撤销预约。',
+        '近 {days} 天内有 {count} 次爽约计入下一次预约限制。累计 {threshold} 次将暂停预约 {restrict} 天。无法按时使用时，请在开始前撤销预约。',
       counting_other:
-        '近 {days} 天内你有 {count} 次爽约；累计 {threshold} 次将暂停预约 {restrict} 天。无法按时使用时，请在开始前撤销预约。',
+        '近 {days} 天内有 {count} 次爽约计入下一次预约限制。累计 {threshold} 次将暂停预约 {restrict} 天。无法按时使用时，请在开始前撤销预约。',
     },
   },
   {
@@ -153,9 +153,9 @@ export const mine = defineMessages(
     },
     attendance: {
       counting_one:
-        'You have {count} no-show in the last {days} days; at {threshold} you cannot book for {restrict} days. If you cannot make it, cancel before the start.',
+        '{count} no-show in the rolling {days}-day window counts toward your next booking restriction. When the count reaches {threshold}, a {restrict}-day restriction begins. If you cannot make it, cancel before the start.',
       counting_other:
-        'You have {count} no-shows in the last {days} days; at {threshold} you cannot book for {restrict} days. If you cannot make it, cancel before the start.',
+        '{count} no-shows in the rolling {days}-day window count toward your next booking restriction. When the count reaches {threshold}, a {restrict}-day restriction begins. If you cannot make it, cancel before the start.',
     },
   },
 );

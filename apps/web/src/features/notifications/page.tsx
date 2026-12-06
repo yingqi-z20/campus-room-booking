@@ -79,12 +79,12 @@ export function NotificationsPage() {
   );
 }
 
-function NotificationRow({
+export function NotificationRow({
   notification,
   onRead,
 }: {
   notification: NotificationOut;
-  onRead: () => void;
+  onRead?: () => void;
 }) {
   const { t, locale } = useI18n();
   const format = useFormat();
@@ -134,7 +134,7 @@ function NotificationRow({
           >
             {isBookingNews ? t('notifications.view') : t('notifications.viewApprovals')}
           </LinkButton>
-          {unread ? (
+          {unread && onRead ? (
             <Button size="sm" variant="quiet" onClick={onRead}>
               {t('notifications.markRead')}
             </Button>

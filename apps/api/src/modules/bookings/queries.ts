@@ -9,6 +9,7 @@ import type { z } from 'zod';
 import { sql, type Queryable } from '../../db/client.ts';
 import { AppError } from '../../lib/errors.ts';
 import { roomPredicate } from '../access/access.ts';
+import { matchingRoomIds } from '../rooms/codes.ts';
 
 interface Row {
   id: string;
@@ -135,8 +136,15 @@ export async function myBookings(
   q: Queryable,
   userId: string,
   query: z.output<typeof MyBookingsQuery>,
+  filter: { from?: string; to?: string; resource?: string; id?: string } = {},
 ): Promise<Paged<BookingOut>> {
-  const where = [sql`b.user_id = ${userId}`];
+  const where = [sql`b.user_id = ${userId}`, ...dayRange(filter.from, filter.to)];
+  if (filter.id) where.push(sql`b.id = ${filter.id}`);
+  if (filter.resource) {
+    const visible = sql`r.enabled or exists (
+      select 1 from bookings own where own.user_id = ${userId} and own.room_id = r.id)`;
+    where.push(sql`b.room_id in (${matchingRoomIds(filter.resource, visible)})`);
+  }
   if (query.when === 'upcoming') where.push(sql`b.ends_at > app_now()`);
   if (query.when === 'past') where.push(sql`b.ends_at <= app_now()`);
   if (query.status?.length) {

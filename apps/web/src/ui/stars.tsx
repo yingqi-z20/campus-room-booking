@@ -1,5 +1,8 @@
+import type { RoomSummary } from '@rooms/shared/contracts';
 import { Star } from 'lucide-react';
 import { useId } from 'react';
+import { useFormat } from '../i18n/format.ts';
+import { useI18n } from '../i18n/index.ts';
 import { cn } from './button.tsx';
 
 /** Read-only stars, e.g. ★★★★☆ for 4. */
@@ -66,5 +69,24 @@ export function StarInput({
         </label>
       ))}
     </fieldset>
+  );
+}
+
+export function Rating({ rating }: { rating: RoomSummary['rating'] }) {
+  const { t } = useI18n();
+  const format = useFormat();
+  if (rating.average === null || rating.count === 0) {
+    return <span className="shrink-0 pt-0.5 text-xs text-faint">{t('rooms.card.noRating')}</span>;
+  }
+  const score = format.number(Math.round(rating.average * 10) / 10);
+  return (
+    <span className="flex shrink-0 items-center gap-1 text-sm text-ink">
+      <Star className="size-4 fill-warm text-warm" aria-hidden />
+      <span className="sr-only">{t('rooms.card.rating', { score, count: rating.count })}</span>
+      <span className="tabular-nums" aria-hidden>
+        {score}
+        <span className="ml-0.5 text-xs text-muted">({rating.count})</span>
+      </span>
+    </span>
   );
 }

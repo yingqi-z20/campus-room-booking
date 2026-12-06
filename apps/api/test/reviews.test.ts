@@ -3,13 +3,14 @@ import type {
   AdminReviewPage,
   BookingOut,
   RoomDetail,
+  RoomPage,
   RoomReviews,
   StatsOverview,
 } from '@rooms/shared/contracts';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from '../src/db/client.ts';
 import { scanNoShows } from '../src/modules/attendance/service.ts';
-import { API, errorCode, signIn, type SignedIn, type TestApp } from './support/app.ts';
+import { API, errorCode, lockWaiters, signIn, type SignedIn, type TestApp } from './support/app.ts';
 import { book, createBookingApp, createWorld, decide, NOW, type World } from './support/world.ts';
 
 let t: TestApp;
@@ -36,6 +37,53 @@ const review = (who: SignedIn, id: string, body: Record<string, unknown>) =>
   who.client.put(`${API}/bookings/${id}/review`, body);
 
 describe('reviews', () => {
+  it('pages rooms by public rating and keeps their cards consistent during moderation', async () => {
+    const hidden = await w.room({ code: 'rating-A' });
+    const lower = await w.room({ code: 'rating-B' });
+    const higher = await w.room({ code: 'rating-C' });
+    const user = await signIn(t);
+    const a = await used(user, hidden, '2026-12-08');
+    const b = await used(user, lower, '2026-12-09');
+    const c = await used(user, higher, '2026-12-10');
+    await t.tdb.setClock('2026-12-10T03:00:00Z');
+    for (const [id, score] of [
+      [a, 5],
+      [b, 3],
+      [c, 4],
+    ] as const) {
+      expect((await review(user, id, { score })).statusCode).toBe(200);
+    }
+    const url = `${API}/rooms?ids=${hidden},${lower},${higher}&sort=ratingDesc&pageSize=1`;
+    const holder = await t.ctx.db.pool.connect();
+    try {
+      await holder.query('begin');
+      // Only the card query reads room_tags. The page has already been ranked when it blocks.
+      await holder.query('lock table room_tags in access exclusive mode');
+      const reading = user.client.get(url);
+      await lockWaiters(t);
+      const moderated = await w.school.client.post(`${API}/admin/reviews/${a}/moderate`, {
+        hidden: true,
+        note: '下架测试',
+      });
+      expect(moderated.statusCode, moderated.body).toBe(200);
+      await holder.query('commit');
+      const res = await reading;
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.json<RoomPage>()).toMatchObject({
+        items: [{ id: hidden, rating: { average: 5, count: 1 } }],
+        total: 3,
+      });
+    } finally {
+      await holder.query('rollback');
+      holder.release();
+    }
+    for (const [index, id] of [higher, lower, hidden].entries()) {
+      const res = await user.client.get(`${url}&page=${index + 1}`);
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.json<RoomPage>()).toMatchObject({ items: [{ id }], total: 3 });
+    }
+  });
+
   it('lets applicants review sessions that took place, anonymously', async () => {
     const room = await w.room();
     const [alice, bob] = [await signIn(t, { name: '甲' }), await signIn(t, { name: '乙' })];

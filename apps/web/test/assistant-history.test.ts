@@ -1,6 +1,11 @@
-import { AssistantTurn, type AssistantOption, type AssistantReply } from '@rooms/shared/contracts';
+import {
+  AssistantRequest,
+  AssistantTurn,
+  type AssistantOption,
+  type AssistantReply,
+} from '@rooms/shared/contracts';
 import { describe, expect, it } from 'vitest';
-import { historyTurn } from '../src/features/assistant/history.ts';
+import { conversationHistory, historyTurn } from '../src/features/assistant/history.ts';
 
 const ref = (code: string) => ({
   id: '018f2a4e-0000-7000-8000-000000000000',
@@ -24,7 +29,75 @@ const option = (code: string, start: number, end: number): AssistantOption => ({
   competing: 0,
 });
 
+it('retains the latest list of each topic after three detail exchanges', () => {
+  const ids = Array.from({ length: 6 }, () => crypto.randomUUID());
+  const shown = ids.map((id) => ({ id, room: 'A' }));
+  const bookings: AssistantTurn = { role: 'info', query: { topic: 'bookings' }, shown };
+  const notifications: AssistantTurn = {
+    role: 'info',
+    query: { topic: 'notifications', unread: true },
+    shown: [{ id: ids[0]! }],
+    nextCursor: 'cursor',
+  };
+  const details = ids.slice(0, 3).flatMap((id, i): AssistantTurn[] => [
+    { role: 'user', content: `Show booking ${i + 1}` },
+    { role: 'info', query: { topic: 'bookings', item: i + 1 }, shown: [{ id }] },
+  ]);
+  const turns = [bookings, notifications, ...details];
+  const context = conversationHistory(turns);
+  expect(context).toEqual({
+    history: details,
+    earlierLists: [
+      { topic: 'bookings', ids },
+      { topic: 'notifications', ids: [ids[0]], unread: true, nextCursor: 'cursor' },
+    ],
+  });
+  expect(AssistantRequest.safeParse({ message: 'Show booking 4', ...context }).success).toBe(true);
+  expect(conversationHistory([...turns, { ...bookings, shown: [] }]).earlierLists).toEqual([
+    context.earlierLists![1],
+  ]);
+});
+
 describe('historyTurn', () => {
+  it('keeps only the query and ordered references for a personal lookup', () => {
+    const id = ref('A').id;
+    const query = { topic: 'bookings', from: '2026-12-08', to: '2026-12-08' } as const;
+    const turn = historyTurn(
+      {
+        kind: 'info',
+        query,
+        message: 'private explanation',
+        facts: {
+          topic: 'bookings',
+          page: 1,
+          total: 1,
+          items: [
+            {
+              id,
+              room: ref('A'),
+              day: '2026-12-08',
+              start: 480,
+              end: 540,
+              status: 'rejected',
+              purpose: 'private purpose',
+              attendees: 4,
+              outcome: { reason: 'manual', note: 'private note', decidedAt: null },
+              checkin: {
+                mode: 'none',
+                opensAt: null,
+                closesAt: null,
+                attendance: null,
+                checkedInAt: null,
+              },
+            },
+          ],
+        },
+      },
+      '',
+    );
+    expect(turn).toEqual({ role: 'info', query, shown: [{ id, room: 'A' }] });
+    expect(AssistantTurn.safeParse(turn).success).toBe(true);
+  });
   it('tells the model the search it ran, what it showed and what it said', () => {
     const reply: AssistantReply = {
       kind: 'results',
