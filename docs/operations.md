@@ -350,7 +350,7 @@ docker compose logs --tail 50 migrate api worker
   - 一种常见情况：经代理或 nginx 转发时，大模型接口的主机名同时有 IPv6 地址，而这台机器的 IPv6 不通，连接就卡在 IPv6 上。这时 nginx 的 `error.log` 里有 `upstream timed out … while connecting to upstream`，后面跟着一个方括号里的 IPv6 地址。核对代理所在主机到各个上游地址的连通性和 DNS 配置；
   - `assistant provider error` 后面的 `status` 是 401 或 403：`LLM_API_KEY` 不对或已失效；是 429：被大模型服务商限流，或者额度用完了；
 
-- 如果 API 日志出现 `assistant pick round failed, showing the default options`，说明模型读取资源简介后超时或未能选出有效候选。指定了预约对象时，服务端只展示编号或中英文名称完全匹配的可用时段，找不到匹配项就显示空结果。只指定时间、人数或配套设施时，仍会展示符合这些条件的最多 6 个时段。频繁出现时，请按上面的方法检查模型服务。
+- 如果 API 日志出现 `assistant pick round failed, showing the default options`，说明模型读取资源简介后超时或未能选出有效候选。指定了预约对象时，服务端只展示编号或中英文名称完全匹配的可用时段，有可用时段却无法确认资源时，页面会提示补充资源名称或编号，也可以转到资源目录查找。只指定时间、人数或配套设施时，仍会展示符合这些条件的最多 6 个时段。频繁出现时，请按上面的方法检查模型服务。
 
 - 提示"操作过于频繁"：每人每小时最多 20 次，全站每小时最多 300 次。被拒绝的请求不计入个人和全站的次数；全站额度用完时所有人都会看到这个提示；计数从这一小时里第一次计入的请求算起，满一小时后重新开始。
 

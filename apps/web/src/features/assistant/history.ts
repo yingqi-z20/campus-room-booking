@@ -12,6 +12,7 @@ export function historyTurn(reply: AssistantReply, fallback: string): AssistantT
     return { role: 'assistant', content: (reply.message ?? fallback).slice(0, MAX_CONTENT) };
   }
   const q = reply.query;
+  const note = reply.message ?? (reply.unconfirmed ? fallback : null);
   return {
     role: 'search',
     query: {
@@ -26,6 +27,6 @@ export function historyTurn(reply: AssistantReply, fallback: string): AssistantT
       keywords: q.keywords,
     },
     shown: reply.options.map((o) => ({ room: o.room.code, start: o.start, end: o.end })),
-    ...(reply.message ? { note: reply.message.slice(0, MAX_CONTENT) } : {}),
+    ...(note ? { note: note.slice(0, MAX_CONTENT) } : {}),
   };
 }

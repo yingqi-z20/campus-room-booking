@@ -170,7 +170,7 @@ export const en: Messages = {
   },
   importColumns: {
     username: 'username',
-    name: 'Resource name',
+    name: 'Primary name',
     email: 'e-mail',
     phone: 'phone',
     department: 'department',

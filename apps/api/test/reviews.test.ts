@@ -4,6 +4,7 @@ import type {
   BookingOut,
   RoomDetail,
   RoomReviews,
+  StatsOverview,
 } from '@rooms/shared/contracts';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from '../src/db/client.ts';
@@ -194,6 +195,12 @@ describe('reviews', () => {
       (await manager.client.get(`${API}/rooms/${room}/reviews`)).json<RoomReviews>();
     const rating = async () =>
       (await manager.client.get(`${API}/rooms/${room}`)).json<RoomDetail>().rating;
+    const totals = async () => {
+      const res = await manager.client.get(
+        `${API}/admin/stats/overview?roomId=${room}&from=2026-12-14&to=2026-12-14`,
+      );
+      return res.json<StatsOverview>().totals;
+    };
     expect(await listed()).toMatchObject({ count: 1, average: 5 });
 
     const correct = (attendance: string, note: string) =>
@@ -205,6 +212,10 @@ describe('reviews', () => {
     expect((await correct('no_show', '核实未到场')).statusCode).toBe(200);
     expect(await listed()).toMatchObject({ items: [], count: 0, average: null });
     expect(await rating()).toEqual({ average: null, count: 0 });
+    expect(await totals()).toMatchObject({
+      bookings: { total: 1 },
+      rating: { average: null, count: 0 },
+    });
     // Managers still see it, marked as not counted because of the no-show.
     expect(await moderated()).toMatchObject([{ bookingId: id, noShow: true, hidden: false }]);
 
@@ -212,6 +223,10 @@ describe('reviews', () => {
     await correct('checked_in', '补登到场');
     expect(await listed()).toMatchObject({ count: 1, average: 5 });
     expect(await rating()).toEqual({ average: 5, count: 1 });
+    expect(await totals()).toMatchObject({
+      bookings: { total: 1 },
+      rating: { average: 5, count: 1 },
+    });
     expect(await moderated()).toMatchObject([{ bookingId: id, noShow: false }]);
   });
 });

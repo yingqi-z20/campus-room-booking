@@ -184,18 +184,17 @@ export class Database implements Queryable {
       const client = await this.pool.connect();
       let discard = false;
       const tx = new Tx(client);
+      let result: T;
+      let command: string;
       try {
         await client.query(
           `BEGIN ISOLATION LEVEL ${isolation}${options.readOnly ? ' READ ONLY' : ''};` +
             `SET LOCAL lock_timeout = ${Math.round(lockTimeout)};` +
             `SET LOCAL statement_timeout = ${Math.round(statementTimeout)}`,
         );
-        const result = await fn(tx);
+        result = await fn(tx);
         await tx.finish();
-        await client.query('COMMIT');
-        client.release();
-        tx.runAfterCommit(this.log);
-        return result;
+        command = (await client.query('COMMIT')).command;
       } catch (err) {
         // Promise.all can reject while other branches still have queued work.
         // Keep the original error for retry and error mapping.
@@ -222,6 +221,11 @@ export class Database implements Queryable {
           this.stats.busy++;
         throw mapped;
       }
+      client.release();
+      // PostgreSQL replies to COMMIT with ROLLBACK if the callback swallowed a statement error.
+      if (command !== 'COMMIT') throw new Error(`Transaction failed to commit (${command})`);
+      tx.runAfterCommit(this.log);
+      return result;
     }
   }
 

@@ -5,7 +5,7 @@ import type {
   StatsResponse,
 } from '@rooms/shared/contracts';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { dialect, Tx } from '../src/db/client.ts';
+import { dialect, sql, Tx } from '../src/db/client.ts';
 import { scanNoShows } from '../src/modules/attendance/service.ts';
 import { trendBuckets } from '../src/modules/stats/service.ts';
 import { API, errorCode, signIn, type SignedIn, type TestApp } from './support/app.ts';
@@ -375,11 +375,30 @@ describe('statistics overview', () => {
     expect(errorCode(bad)).toBe('VALIDATION_FAILED');
   });
 
-  it('computes catalog-ordered details for the requested page only', async () => {
-    const { ids } = await rooms(['PAGE-A', 'PAGE-B', 'PAGE-C']);
-    const [first = '', second = '', last = ''] = ids;
+  it('paginates by catalog or booking figures before reading schedules', async () => {
+    const first = await w.room({ code: 'PAGE-A' });
+    const second = await w.room({ code: 'PAGE-B' });
+    const last = await w.room({ code: 'PAGE-C', checkin: { mode: 'app' } });
     const manager = await signIn(t, { grants: [first, second, last] });
-    await approved(await signIn(t), [{ roomId: last, day: '2026-12-08', start: 480, end: 570 }]);
+    const user = await signIn(t);
+    const made = await book(user.client, [
+      { roomId: second, day: '2026-12-08', start: 480, end: 570 },
+      { roomId: first, day: '2026-12-14', start: 480, end: 570 }, // outside the report
+    ]);
+    await decide(w.school.client, 'approve', made.bookingIds);
+    const missed = await book(user.client, [
+      { roomId: last, day: '2026-12-08', start: 480, end: 570 },
+      { roomId: last, day: '2026-12-09', start: 480, end: 570 },
+    ]);
+    await t.tdb.setClock('2026-12-07T03:00:00Z');
+    await decide(w.school.client, 'approve', missed.bookingIds);
+    await t.tdb.setClock('2026-12-09T05:00:00Z');
+    await scanNoShows(t.ctx);
+    const reviewable = await t.ctx.db.one<{ id: string }>(
+      sql`select id from bookings where room_id = ${second}`,
+    );
+    const review = await user.client.put(`${API}/bookings/${reviewable?.id}/review`, { score: 4 });
+    expect(review.statusCode, review.body).toBe(200);
     const load = async (query: string) => {
       const res = await manager.client.get(`${API}/admin/stats/rooms?${WEEK}&pageSize=1&${query}`);
       expect(res.statusCode, res.body).toBe(200);
@@ -388,25 +407,96 @@ describe('statistics overview', () => {
 
     const reads = vi.spyOn(Tx.prototype, 'query');
     try {
-      expect(await load('page=2')).toMatchObject({
-        items: [{ room: { id: second }, openMinutes: 1800 }],
-        page: 2,
-        pageSize: 1,
-        total: 3,
-      });
-      // Only the resource on this page is passed to the booking and opening-hours queries.
-      const args = reads.mock.calls.flatMap(([query]) => dialect.sqlToQuery(query).params.flat());
-      expect(args).toContain(second);
-      expect(args).not.toContain(first);
-      expect(args).not.toContain(last);
+      for (const [query, expected] of [
+        ['page=2', second],
+        ['sort=room&order=desc', last],
+        ['sort=requests', last],
+        ['sort=requests&order=asc', first],
+        ['sort=approved&page=2', second],
+        ['sort=noShow', last],
+        ['sort=noShow&order=asc&page=2', second], // both zero, tied in catalog order
+        ['sort=decision', last],
+        ['sort=decision&order=asc', second], // zero precedes missing
+        ['sort=rating', second],
+        ['sort=rating&order=asc&page=2', first], // missing ratings last either way
+      ] as const) {
+        reads.mockClear();
+        expect(await load(query), query).toMatchObject({
+          items: [{ room: { id: expected }, openMinutes: 1800 }],
+          total: 3,
+        });
+        const schedules = reads.mock.calls
+          .map(([s]) => dialect.sqlToQuery(s))
+          .filter((s) => s.sql.includes('from room_template_assignments'));
+        expect(
+          schedules.map((s) => s.params[0]),
+          query,
+        ).toEqual([[expected]]);
+      }
     } finally {
       reads.mockRestore();
     }
-    expect(await load('sort=room&order=desc')).toMatchObject({ items: [{ room: { id: last } }] });
     expect(await load('page=4')).toMatchObject({ items: [], total: 3 });
-    expect(await load('sort=approved')).toMatchObject({
-      items: [{ room: { id: last }, bookings: { approved: 1 } }],
-      total: 3,
-    });
+    expect(await load('sort=rating&page=4')).toMatchObject({ items: [], total: 3 });
+  });
+
+  it('sorts paged rooms by the same rounded decision hours as the full report', async () => {
+    const { departmentId, ids } = await rooms(['DEC-A', 'DEC-B', 'DEC-C']);
+    const [half = '', sixMinutes = '', belowHalf = ''] = ids;
+    const slot = { day: '2026-12-08', start: 480, end: 570 };
+    const client = w.school.client;
+    const three = await book(client, [
+      { ...slot, roomId: half },
+      { ...slot, roomId: half, day: '2026-12-09' },
+      { ...slot, roomId: half, day: '2026-12-10' },
+    ]);
+    const six = await book(client, [{ ...slot, roomId: sixMinutes }]);
+    const short = await book(client, [{ ...slot, roomId: belowHalf }]);
+    await t.tdb.setClock('2026-12-07T01:02:59.999Z');
+    await decide(client, 'approve', short.bookingIds);
+    await t.tdb.setClock('2026-12-07T01:03:00Z');
+    await decide(client, 'approve', three.bookingIds);
+    await t.tdb.setClock('2026-12-07T01:06:00Z');
+    await decide(client, 'approve', six.bookingIds);
+
+    const query = `${WEEK}&departmentId=${departmentId}&sort=decision`;
+    for (const endpoint of ['stats', 'stats/rooms']) {
+      const res = await client.get(`${API}/admin/${endpoint}?${query}`);
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.json<RoomStatsPage>().items.map((r) => [r.room.id, r.decisionHours])).toEqual([
+        [half, 0.1],
+        [sixMinutes, 0.1],
+        [belowHalf, 0],
+      ]);
+      const page = await client.get(
+        `${API}/admin/${endpoint}?${query}&order=asc&pageSize=1&page=2`,
+      );
+      expect(page.json<RoomStatsPage>().items).toMatchObject([
+        { room: { id: half }, decisionHours: 0.1 },
+      ]);
+    }
+  });
+
+  it('uses minute totals for ordering and formatting utilization', async () => {
+    const { departmentId, ids } = await rooms(['UTIL-A', 'UTIL-B']);
+    const [lower = '', higher = ''] = ids;
+    const user = await signIn(t);
+    await approved(
+      user,
+      ids.map((roomId) => ({ roomId, day: '2026-12-08', start: 480, end: 570 })),
+    );
+    // Four weekdays have 1,440 open minutes. One extra minute moves 6.25% below the 6.3% cutoff.
+    await t.ctx.db.query(sql`
+      insert into room_day_exceptions (room_id, day, slots)
+      values (${lower}, '2026-12-10', '[{"start":480,"end":841,"label":""}]'::jsonb)`);
+    const query = `from=2026-12-07&to=2026-12-10&departmentId=${departmentId}`;
+    const page = await w.school.client.get(`${API}/admin/stats/rooms?${query}&sort=utilization`);
+    expect(page.json<RoomStatsPage>().items.map((r) => [r.room.id, r.utilization])).toEqual([
+      [higher, 0.0625],
+      [lower, 0.0625],
+    ]);
+    const csv = await w.school.client.get(`${API}/admin/stats.csv?${query}`);
+    expect(csv.body).toMatch(/UTIL-A,[^\r\n]+,6\.2%,/);
+    expect(csv.body).toMatch(/UTIL-B,[^\r\n]+,6\.3%,/);
   });
 });

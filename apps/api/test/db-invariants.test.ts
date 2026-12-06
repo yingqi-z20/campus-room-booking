@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from '../src/db/client.ts';
 import { pgCode } from '../src/db/errors.ts';
 import { assertSchemaReady, runMigrations } from '../src/db/migrate.ts';
@@ -309,6 +309,21 @@ describe('transactions', () => {
       })
       .catch(() => undefined);
     expect(calls).toEqual(['committed']);
+  });
+
+  it('rejects the transaction and skips its hooks when COMMIT rolls back', async () => {
+    const id = uuidv7();
+    const afterCommit = vi.fn();
+    await expect(
+      t.db.tx(async (tx) => {
+        await tx.exec(sql`insert into audit_log (id, action) values (${id}, 'test.action')`);
+        tx.afterCommit(afterCommit);
+        expect(await sqlState(tx.exec(sql`select 1 / 0`))).toBe('22012');
+        return 'done';
+      }),
+    ).rejects.toThrow('Transaction failed to commit (ROLLBACK)');
+    expect(afterCommit).not.toHaveBeenCalled();
+    expect(await t.db.one(sql`select id from audit_log where id = ${id}`)).toBeUndefined();
   });
 
   it('read app_now() once per transaction', async () => {

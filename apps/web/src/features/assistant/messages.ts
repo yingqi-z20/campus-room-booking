@@ -43,6 +43,8 @@ export const assistant = defineMessages(
       '助手参考资源简介挑出最合适的，最多 6 个时段。是否空闲以系统为准，提交预约前还会再检查一次。',
     noResults: '没有找到可以申请的时段',
     noResultsHint: '可以换一天、放宽时间段或调整筛选条件，也可以在资源目录中自己查找。',
+    unconfirmed: '暂时无法确认哪些资源符合你的需求',
+    unconfirmedHint: '有资源在这段时间可以申请。请提供具体的资源名称或编号，或到资源目录中查看。',
     browse: '去资源目录',
     option: {
       pick: '{day} · 点选时段加入预约清单',
@@ -93,6 +95,9 @@ export const assistant = defineMessages(
     noResults: 'No times you can request',
     noResultsHint:
       'Try another day, a wider time range or different filters, or browse the resource directory.',
+    unconfirmed: 'Could not confirm which resources fit your request',
+    unconfirmedHint:
+      'Some resources have available times. Try a specific resource name or code, or check the directory.',
     browse: 'Open the directory',
     option: {
       pick: '{day} · pick a time to add it to your booking list',

@@ -61,7 +61,7 @@ export const UsageFigures = z.object({
   openMinutes: z.number().int(),
   /** Approved booking time within opening hours (minutes). */
   approvedMinutes: z.number().int(),
-  /** approvedMinutes / openMinutes (0…1), null without opening hours. */
+  /** approvedMinutes / openMinutes (0…1), rounded to four decimals, null without opening hours. */
   utilization: z.number().nullable(),
   attendance: z.object({
     checkedIn: z.number().int(),
@@ -75,6 +75,14 @@ export const UsageFigures = z.object({
   rating: z.object({ average: z.number().nullable(), count: z.number().int() }),
 });
 export type UsageFigures = z.infer<typeof UsageFigures>;
+
+/** Exact utilization for comparison and display. Round only at the desired output precision. */
+export function utilizationOf({
+  approvedMinutes,
+  openMinutes,
+}: Pick<UsageFigures, 'approvedMinutes' | 'openMinutes'>): number | null {
+  return openMinutes > 0 ? approvedMinutes / openMinutes : null;
+}
 
 export const RoomStats = UsageFigures.extend({
   room: z.object({

@@ -49,6 +49,66 @@ test('distinguishes locations with the same name across campuses', async ({
   }
 });
 
+test('distinguishes applicant departments with the same localized name', async ({
+  db,
+  page,
+  signIn,
+}) => {
+  const physics = await db.one<{ id: string; name: string }>(
+    "select id, name from departments where code = 'phys'",
+  );
+  try {
+    await db.rows(
+      "update departments set name = (select name from departments where code = 'cs') where id = $1",
+      [physics.id],
+    );
+    await signIn('demo.admin');
+    await page.goto('admin/stats');
+    const applicants = card(page, '使用者院系');
+    for (const code of ['cs', 'phys']) {
+      await expect(applicants.getByText(`计算机学院 · ${code}`, { exact: true })).toBeVisible();
+    }
+  } finally {
+    await db.rows('update departments set name = $1 where id = $2', [physics.name, physics.id]);
+  }
+});
+
+test('loads and sorts resource details while the overview is delayed or fails', async ({
+  page,
+  signIn,
+  phone,
+  today,
+}) => {
+  await signIn('demo.teacher');
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    /\/admin\/stats\/overview\?/,
+    async (route) => {
+      await release.promise;
+      await route.fulfill({ status: 422, json: { error: { code: 'VALIDATION_FAILED' } } });
+    },
+    { times: 1 },
+  );
+  const rooms = card(page, '资源明细');
+  const rows = rowsOf(rooms, phone, '资源明细');
+  try {
+    await page.goto(`admin/stats?from=${today}&to=${today}`);
+    await expect(rows).toHaveCount(2);
+    await expect(card(page, '趋势')).toHaveCount(0);
+  } finally {
+    release.resolve();
+  }
+  const error = page.getByRole('alert').filter({ hasText: '加载失败' });
+  await expect(error).toBeVisible();
+  await rooms.getByLabel('排序').selectOption('requests');
+  await expect(page).toHaveURL(/[?&]sort=requests/);
+  await expect(rooms.locator('[aria-busy]')).toHaveCount(0);
+  await expect(rows).toHaveCount(2);
+  await error.getByRole('button', { name: '重试' }).click();
+  await expect(card(page, '趋势')).toBeVisible();
+  await expect(rows).toHaveCount(2);
+});
+
 test('shows a school administrator the whole picture', async ({ page, signIn, phone }) => {
   await signIn('demo.admin');
   await page.goto('admin/stats');

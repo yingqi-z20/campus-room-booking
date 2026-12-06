@@ -67,7 +67,10 @@ const ToolArgs = z.object({
   duration: z.coerce.number().int().min(1).max(1440).optional(),
   tags: z.array(z.string().max(64)).max(20).optional(),
   campus: z.string().max(64).optional(),
-  resource: AssistantResourceTerm,
+  resource: z.preprocess(
+    (term) => (typeof term === 'string' && term.trim() === '' ? null : term),
+    AssistantResourceTerm,
+  ),
   keywords: z.array(z.string().max(200)).max(50).optional(),
 });
 
@@ -249,7 +252,7 @@ interface CandidateRoom {
 }
 
 interface Found {
-  /** Bookable rows, by resource match, other keywords and time. */
+  /** Bookable rows in candidate selection order. */
   open: EvaluatedRow[];
   rooms: Map<string, CandidateRoom>;
 }
@@ -338,14 +341,21 @@ async function search(
   const c = await loadEvalContext(q, ctx.config.campusTz, userId, rows, query.attendees, now);
   // Each row is an alternative, not part of one batch: judge them one by one.
   const open = rows.flatMap((row) => evaluateRows([row], c)).filter((r) => r.class !== 'blocked');
+  const firstStart = new Map<string, number>();
+  for (const row of open) {
+    firstStart.set(row.roomId, Math.min(row.start, firstStart.get(row.roomId) ?? row.start));
+  }
   const order = new Map(rooms.map((r, i) => [r.id, i]));
   const confirmed = (id: string) => Number(byId.get(id)?.fallback_match ?? false);
   const target = (id: string) => byId.get(id)?.target_rank ?? 0;
+  const first = (row: EvaluatedRow) => Number(row.start === firstStart.get(row.roomId));
   const matches = (id: string) => byId.get(id)?.matches ?? 0;
   open.sort(
     (a, b) =>
       confirmed(b.roomId) - confirmed(a.roomId) ||
       target(b.roomId) - target(a.roomId) ||
+      // Within the same resource match tier, show one time per resource first.
+      first(b) - first(a) ||
       matches(b.roomId) - matches(a.roomId) ||
       a.start - b.start ||
       (order.get(a.roomId) ?? 0) - (order.get(b.roomId) ?? 0),
@@ -353,20 +363,12 @@ async function search(
   return { open, rooms: byId };
 }
 
-/** One time per resource first, then further times. Apply the fallback condition before the limit. */
+/** Select the best candidates, then list their times chronologically. */
 function optionsByTime(found: Found, limit: number, verifiedOnly = false): AssistantOption[] {
   const open = verifiedOnly
     ? found.open.filter((row) => found.rooms.get(row.roomId)?.fallback_match)
     : found.open;
-  const picked: typeof open = [];
-  for (const r of open) {
-    if (picked.length >= limit) break;
-    if (!picked.some((p) => p.roomId === r.roomId)) picked.push(r);
-  }
-  for (const r of open) {
-    if (picked.length >= limit) break;
-    if (!picked.includes(r)) picked.push(r);
-  }
+  const picked = open.slice(0, limit);
   const ranked = picked.flatMap((r): AssistantOption[] => {
     const room = found.rooms.get(r.roomId);
     if (!room || r.class === 'blocked') return [];
@@ -696,5 +698,11 @@ export async function advise(
     { ...logged, candidates: candidates.length, options: options.length, picked: pick !== null },
     'assistant search',
   );
-  return { kind: 'results', query, options, message: pick?.message ?? null };
+  return {
+    kind: 'results',
+    query,
+    options,
+    message: pick?.message ?? null,
+    ...(!pick && options.length === 0 ? { unconfirmed: true } : {}),
+  };
 }

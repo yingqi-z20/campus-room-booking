@@ -276,6 +276,8 @@ describe('booking assistant', () => {
     for (const args of [
       { day: '2026-02-30' },
       { day: '2026-12-08', tags: ['laser'] },
+      { day: '2026-12-08', resource: '教\n室' },
+      { day: '2026-12-08', resource: '字'.repeat(121) },
       { day: '2026-12-08', earliest: '18:00', latest: '13:00' },
       { day: 'tomorrow' },
     ]) {
@@ -289,7 +291,9 @@ describe('booking assistant', () => {
 
     fake.replies.push(toolCall({ day: '2026-12-05' }));
     const past = await user.client.post(`${API}/assistant`, { message: '上周六' });
-    expect(past.json<AssistantReply>()).toMatchObject({ kind: 'results', options: [] });
+    const noSlots = past.json<AssistantReply>();
+    expect(noSlots).toMatchObject({ kind: 'results', options: [] });
+    expect(noSlots).not.toHaveProperty('unconfirmed');
   });
 
   it('reports provider failures and limits use per person', async () => {
@@ -546,6 +550,7 @@ describe('picking by the room descriptions', () => {
       expect(res.statusCode, res.body).toBe(200);
       const reply = res.json<AssistantReply>();
       if (reply.kind !== 'results') throw new Error(res.body);
+      expect(reply.unconfirmed).toBeUndefined();
       return { options: reply.options.map((o) => [o.room.id, o.start]), message: reply.message };
     };
     const fallback = [
@@ -572,6 +577,20 @@ describe('picking by the room descriptions', () => {
     });
   });
 
+  it('treats a blank model resource as an open-ended search', async () => {
+    const user = await signIn(t);
+    for (const resource of ['', '  \n\t ']) {
+      fake.replies.push(toolCall({ ...search, resource }), 503);
+      const res = await user.client.post(`${API}/assistant`, { message: '明天上午找个安静的地方' });
+      expect(res.statusCode, res.body).toBe(200);
+      const reply = res.json<AssistantReply>();
+      if (reply.kind !== 'results') throw new Error(res.body);
+      expect(reply.query.resource).toBeNull();
+      expect(reply.options.length).toBeGreaterThan(0);
+      expect(reply.unconfirmed).toBeUndefined();
+    }
+  });
+
   it('only offers a verified resource when the model cannot pick', async () => {
     const user = await signIn(t);
     const when = { day: '2026-12-08', earliest: '13:00', latest: '18:00', duration: 120 };
@@ -585,10 +604,18 @@ describe('picking by the room descriptions', () => {
       expect(res.statusCode, res.body).toBe(200);
       const reply = res.json<AssistantReply>();
       if (reply.kind !== 'results') throw new Error(res.body);
-      return { rooms: reply.options.map((o) => o.room.id), message: reply.message };
+      return {
+        rooms: reply.options.map((o) => o.room.id),
+        message: reply.message,
+        unconfirmed: reply.unconfirmed,
+      };
     };
-    expect(await ask({ keywords: ['显微镜'] })).toEqual({ rooms: [], message: null });
-    expect(await ask({ resource: '显微镜' }, textReply('推荐显微镜实验室。'))).toEqual({
+    const unconfirmed = { rooms: [], message: null, unconfirmed: true };
+    expect(await ask({ keywords: ['显微镜'] })).toEqual(unconfirmed);
+    expect(await ask({ keywords: ['安静', '钢琴'] })).toEqual(unconfirmed);
+    expect(await ask({ resource: '显微镜' })).toEqual(unconfirmed);
+    expect(await ask({ resource: '显微镜' }, textReply('推荐显微镜实验室。'))).toEqual(unconfirmed);
+    expect(await ask({ resource: '显微镜' }, pickCall({ options: [] }))).toEqual({
       rooms: [],
       message: null,
     });
@@ -608,7 +635,7 @@ describe('picking by the room descriptions', () => {
     }
     await w.room({ code: 'opt-01', name: '离心机', capacity: 1 });
     expect(await ask({ resource: 'OPT-01' })).toEqual({ rooms: [scope], message: null });
-    expect(await ask({ resource: 'Opt-01' })).toEqual({ rooms: [], message: null });
+    expect(await ask({ resource: 'Opt-01' })).toEqual(unconfirmed);
   });
 
   it('reminds the model of the rooms it showed and what it said about them', async () => {
@@ -665,7 +692,7 @@ describe('picking by the room descriptions', () => {
     expect(messages[4]).toEqual({ role: 'assistant', content: '琴房甲的简介写着安静。' });
   });
 
-  it('keeps a requested device among the model candidates ahead of earlier laboratories', async () => {
+  it('keeps all times of a requested device ahead of less relevant laboratories', async () => {
     const day = '2026-12-08';
     const device = await w.room({
       code: 'OPT-FLUOR-07',
@@ -676,8 +703,8 @@ describe('picking by the room descriptions', () => {
     const firstSlot = await book(w.school.client, [{ roomId: device, day, start: 840, end: 930 }]);
     await decide(w.school.client, 'approve', firstSlot.bookingIds);
 
-    // 300 smaller labs match the descriptions and preferences. Their 14:00 slots also
-    // outrank the device's 15:30 slot on time alone, even after the database cutoff.
+    // The device competes with 300 smaller labs at both candidate cutoffs. The labs
+    // match the preferences and could each displace a later device slot with an 08:00 slot.
     await t.ctx.db.query(sql`
       with labs as (
         insert into rooms (id, code, name, campus_id, building_id, department_id,
@@ -690,19 +717,23 @@ describe('picking by the room descriptions', () => {
       insert into room_template_assignments (room_id, effective_from, template_id)
       select id, ${day}, ${w.templateId} from labs`);
 
-    for (const resource of ['荧光显微镜', 'fluorescence microscope', 'fluor-07']) {
+    for (const resource of ['OPT-FLUOR-07', '荧光显微镜', 'fluorescence microscope', 'fluor-07']) {
       fake.replies.push(
-        toolCall({ day, earliest: '14:00', latest: '17:00', resource, keywords: ['安静', '明亮'] }),
-        pickCall({ options: [12] }),
+        toolCall({ day, resource, keywords: ['安静', '明亮'] }),
+        pickCall({ options: [1, 11, 12] }),
       );
       const res = await user.client.post(`${API}/assistant`, {
-        message: `明天下午预约${resource}，最好安静、明亮。`,
+        message: `明天预约${resource}有哪些时段？最好安静、明亮。`,
       });
       expect(res.statusCode, res.body).toBe(200);
       const reply = res.json<AssistantReply>();
       if (reply.kind !== 'results') throw new Error(res.body);
-      // The model sees its 12 choices in time order: 11 labs, then the device.
-      expect(reply.options.map((o) => [o.room.id, o.start])).toEqual([[device, 930]]);
+      // In time order: the device and nine labs at 08:00, then the device's later times.
+      expect(reply.options.map((o) => [o.room.id, o.start])).toEqual([
+        [device, 480],
+        [device, 570],
+        [device, 930],
+      ]);
     }
   });
 });

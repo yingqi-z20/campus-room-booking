@@ -278,6 +278,56 @@ describe('importing people', () => {
 });
 
 describe('importing rooms', () => {
+  it('keeps room capacity when importing the attendee count from a Chinese booking report', async () => {
+    const code = 'REPORT-ZH-205';
+    const room = await w.room({ code, name: '研讨教室 205', capacity: 30 });
+    const reader = await signIn(t, { schoolAdmin: true });
+    await reader.client.patch(`${API}/me`, { locale: 'zh-CN' });
+    await book(reader.client, [{ roomId: room, day: '2026-12-08', start: 480, end: 570 }], {
+      attendees: 3,
+    });
+    const exported = await reader.client.get(`${API}/admin/bookings.csv?roomId=${room}`);
+    expect(exported.statusCode, exported.body).toBe(200);
+    const [header, booking] = parseCsv(exported.body);
+    const values = new Map(must(header).map((key, i) => [key, must(booking)[i]]));
+    expect(values.get('人数')).toBe('3');
+
+    const preview = await previewOk(w.school, 'rooms', exported.rawPayload);
+    expect(preview.ignored).toContain('人数');
+    expect(preview.rows).toMatchObject([{ action: 'unchanged', changes: [] }]);
+    const stored = () => t.ctx.db.one(sql`select capacity from rooms where id = ${room}`);
+    await applyOk(w.school, 'rooms', exported.rawPayload, must(preview.token));
+    expect(await stored()).toEqual({ capacity: 30 });
+
+    // A cropped older report may use 房间编号 and contain only the session times
+    // to identify it. A separate capacity column is still editable.
+    const edited = csv([
+      ['人数', '房间编号', '结束', '容量', '日期', '开始'],
+      [
+        '3',
+        code,
+        must(values.get('结束')),
+        '35',
+        must(values.get('日期')),
+        must(values.get('开始')),
+      ],
+    ]);
+    const edit = await previewOk(w.school, 'rooms', edited);
+    expect(edit.ignored).toContain('人数');
+    expect(edit.rows).toMatchObject([{ action: 'update', changes: ['capacity'] }]);
+    await applyOk(w.school, 'rooms', edited, must(edit.token));
+    expect(await stored()).toEqual({ capacity: 35 });
+
+    const roster = csv([
+      ['资源编号', '人数'],
+      [code, '40'],
+    ]);
+    const change = await previewOk(w.school, 'rooms', roster);
+    expect(change.ignored).toEqual([]);
+    await applyOk(w.school, 'rooms', roster, must(change.token));
+    expect(await stored()).toEqual({ capacity: 40 });
+  });
+
   it.each(['stats', 'bookings'] as const)(
     'preserves both resource names when an English %s report is imported',
     async (report) => {
@@ -307,18 +357,31 @@ describe('importing rooms', () => {
 
       // A report can be extended with editable columns without turning its display name
       // into the primary name. The empty location is common when updating only capacity.
+      const reportRows = parseCsv(exported.body);
       const extended = Buffer.from(
         toCsv(
-          parseCsv(exported.body).map((row, i) => [
-            ...row,
-            ...(i === 0 ? ['Location', 'capacity'] : ['', '2']),
-          ]),
+          reportRows.map((row, i) => [...row, ...(i === 0 ? ['Location', 'capacity'] : ['', '2'])]),
         ),
       );
       const edit = await previewOk(w.school, 'rooms', extended);
       expect(edit.ignored).toContain('Resource name');
       expect(edit.rows).toMatchObject([{ action: 'update', changes: ['capacity'] }]);
       await applyOk(w.school, 'rooms', extended, must(edit.token));
+      expect(await stored()).toEqual({ name, name_en: nameEn });
+
+      // Dropping even a single reporting column used to make the English display name writable.
+      const trimmed = Buffer.from(
+        toCsv(
+          reportRows.map((row, i) => [
+            ...row.slice(0, -1),
+            ...(i === 0 ? ['Location', 'capacity'] : ['', '3']),
+          ]),
+        ),
+      );
+      const trimmedEdit = await previewOk(w.school, 'rooms', trimmed);
+      expect(trimmedEdit.ignored).toContain('Resource name');
+      expect(trimmedEdit.rows).toMatchObject([{ action: 'update', changes: ['capacity'] }]);
+      await applyOk(w.school, 'rooms', trimmed, must(trimmedEdit.token));
       expect(await stored()).toEqual({ name, name_en: nameEn });
 
       // An earlier export may still carry an old translation. A resource template can rename it.
@@ -329,7 +392,7 @@ describe('importing rooms', () => {
       const change = await previewOk(w.school, 'rooms', template);
       await applyOk(w.school, 'rooms', template, must(change.token));
       const oldFormat = Buffer.from(
-        extended.toString().replace('Resource code,Resource name', 'Room code,Room name'),
+        trimmed.toString().replace('Resource code,Resource name', 'Room code,Room name'),
       );
       const again = await previewOk(w.school, 'rooms', oldFormat);
       expect(again.ignored).toContain('Room name');
@@ -347,8 +410,8 @@ describe('importing rooms', () => {
       const nameEn = prefix === 'Room' ? null : 'Microscope 02';
       const id = await w.room({ code, name, nameEn });
       const copied = csv([
-        [`${prefix} code`, `${prefix} name`, 'capacity'],
-        [code, 'Old microscope name', '2'],
+        [`${prefix} code`, `${prefix} name`, 'Location', 'name_en', 'capacity'],
+        [code, 'Old microscope name', codes.building, '', '2'],
       ]);
       const preview = await previewOk(w.school, 'rooms', copied);
       expect(preview.rows).toMatchObject([{ action: 'update', changes: ['capacity'] }]);
@@ -360,10 +423,12 @@ describe('importing rooms', () => {
 
       // An explicit primary-name column always permits renaming.
       const rename = csv([
-        ['code', 'name'],
-        [code, 'Microscope 02'],
+        ['code', `${prefix} name`, 'Location', 'name'],
+        [code, 'Old microscope name', codes.building, 'Microscope 02'],
       ]);
       const change = await previewOk(w.school, 'rooms', rename);
+      expect(change.ignored).toEqual([`${prefix} name`]);
+      expect(change.rows).toMatchObject([{ action: 'update', changes: ['name'] }]);
       await applyOk(w.school, 'rooms', rename, must(change.token));
       expect(await stored()).toEqual({ name: 'Microscope 02', name_en: nameEn, capacity: 2 });
     },
@@ -375,6 +440,7 @@ describe('importing rooms', () => {
     const template = await reader.client.get(`${API}/admin/import/rooms/template.csv`);
     expect(template.statusCode, template.body).toBe(200);
     const header = template.body.trim().split(',');
+    expect(header[1]).toBe('name');
     const extra = ['Booking ID', 'Attendees', 'Open minutes', 'Approved minutes'];
     const details = [codes.campus, codes.building, codes.department, '', '2', '', '', '标准作息'];
     const file = csv([
@@ -398,6 +464,19 @@ describe('importing rooms', () => {
       { code: 'LAB-07', name: '检测仪', name_en: 'Tester' },
       { code: 'LAB-08', name: '校准仪', name_en: 'Calibrator' },
     ]);
+
+    // A previously downloaded English import template still accepts its original header.
+    const legacy = csv([
+      header.map((label) => (label === 'name' ? 'Resource name' : label)),
+      ['LAB-07', '分析仪', 'Tester', ...details],
+    ]);
+    const oldTemplate = await previewOk(reader, 'rooms', legacy);
+    expect(oldTemplate.ignored).toEqual([]);
+    expect(oldTemplate.rows).toMatchObject([{ action: 'update', changes: ['name'] }]);
+    await applyOk(reader, 'rooms', legacy, must(oldTemplate.token));
+    expect(await t.ctx.db.one(sql`select name from rooms where code = 'LAB-07'`)).toEqual({
+      name: '分析仪',
+    });
   });
 
   it('updates the same resource with current and legacy Chinese and English headers', async () => {
@@ -406,7 +485,7 @@ describe('importing rooms', () => {
     for (const [headers, name] of [
       [['资源编号', '资源名称', '地点'], '光学显微镜'],
       [['房间编号', '房间名称', '楼宇'], '教学显微镜'],
-      [['Resource code', 'Resource name', 'Location'], '生物显微镜'],
+      [['Resource code', 'name', 'Location'], '生物显微镜'],
       [['roomcode', 'name', 'building'], '显微镜'],
     ] as const) {
       const file = csv([[...headers], [code, name, codes.building]]);

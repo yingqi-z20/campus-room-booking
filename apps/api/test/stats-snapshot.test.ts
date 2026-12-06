@@ -1,9 +1,10 @@
-import type { RoomStatsPage, StatsOverview } from '@rooms/shared/contracts';
+import type { RoomStatsPage, StatsOverview, StatsResponse } from '@rooms/shared/contracts';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { sql } from '../src/db/client.ts';
 import { roomStatsPage } from '../src/modules/stats/service.ts';
 import { API, lockWaiters, signIn, type TestApp } from './support/app.ts';
-import { book, createBookingApp, createWorld, type World } from './support/world.ts';
+import { seedCatalog } from './support/fixtures.ts';
+import { book, createBookingApp, createWorld, decide, type World } from './support/world.ts';
 
 let t: TestApp;
 let w: World;
@@ -13,6 +14,63 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   await t.close();
+});
+
+it('resolves shared template versions by room and day before applying room exceptions', async () => {
+  const first = await w.room();
+  const second = await w.room();
+  const third = await w.room();
+  const manager = await signIn(t, { grants: [first, second, third] });
+  const updated = await w.school.client.post(`${API}/admin/templates/${w.templateId}/versions`, {
+    name: 'Midday',
+    weekly: Array.from({ length: 7 }, () => [{ start: 750, end: 810 }]),
+  });
+  expect(updated.statusCode, updated.body).toBe(200);
+  const version = updated.json<{ id: string }>().id;
+  await t.ctx.db.query(sql`
+    insert into room_template_assignments (room_id, effective_from, template_id)
+    values (${first}, '2026-12-09', ${version}), (${second}, '2026-12-09', ${version}),
+           (${third}, '2026-12-10', ${version})`);
+  await t.ctx.db.query(sql`
+    insert into room_day_exceptions (room_id, day, slots)
+    values (${first}, '2026-12-10', '[]')`);
+  const user = await signIn(t);
+  const { bookingIds } = await book(user.client, [
+    { roomId: first, day: '2026-12-09', start: 750, end: 810 },
+  ]);
+  await decide(manager.client, 'approve', bookingIds);
+
+  const query = 'from=2026-12-08&to=2026-12-11';
+  const overview = await manager.client.get(`${API}/admin/stats/overview?${query}`);
+  expect(overview.statusCode, overview.body).toBe(200);
+  const data = overview.json<StatsOverview>();
+  // Each resource opens 360 min under v1 and 60 min under v2. Only the first closes on Thursday.
+  expect(data.trend.map((p) => [p.from, p.openMinutes, p.approvedMinutes])).toEqual([
+    ['2026-12-08', 1080, 0],
+    ['2026-12-09', 480, 60],
+    ['2026-12-10', 120, 0],
+    ['2026-12-11', 180, 0],
+  ]);
+  expect(data.hours.filter((c) => c.hour === 12 || c.hour === 13)).toEqual([
+    { weekday: 3, hour: 12, openMinutes: 60, approvedMinutes: 30 },
+    { weekday: 3, hour: 13, openMinutes: 60, approvedMinutes: 30 },
+    { weekday: 4, hour: 12, openMinutes: 60, approvedMinutes: 0 },
+    { weekday: 4, hour: 13, openMinutes: 60, approvedMinutes: 0 },
+    { weekday: 5, hour: 12, openMinutes: 90, approvedMinutes: 0 },
+    { weekday: 5, hour: 13, openMinutes: 90, approvedMinutes: 0 },
+  ]);
+  expect(data.totals).toMatchObject({ openMinutes: 1860, approvedMinutes: 60 });
+  const page = await roomStatsPage(t.ctx.db, manager.userId, {
+    from: data.from,
+    to: data.to,
+    page: 1,
+    pageSize: 3,
+  });
+  expect(Object.fromEntries(page.items.map((r) => [r.room.id, r.openMinutes]))).toEqual({
+    [first]: 480,
+    [second]: 540,
+    [third]: 840,
+  });
 });
 
 it('keeps the empty page and its total together when another room becomes visible', async () => {
@@ -83,6 +141,51 @@ it.each(['room', 'approved'])(
     });
   },
 );
+
+it('keeps totals and the last room in one snapshot across batches', async () => {
+  const catalog = await seedCatalog(t.ctx.db);
+  const last = await w.room({ ...catalog, code: 'SNAP-Z' });
+  await t.ctx.db.query(sql`
+    insert into rooms (id, code, name, campus_id, building_id, department_id, capacity, qr_token)
+    select gen_random_uuid(), 'SNAP-' || n, '测试资源', ${catalog.campusId}, ${catalog.buildingId},
+           ${catalog.departmentId}, 10, gen_random_uuid()::text from generate_series(1, 500) n`);
+  const day = '2026-12-08';
+  const { bookingIds } = await book(w.school.client, [{ roomId: last, day, start: 480, end: 570 }]);
+  const load = async () => {
+    const res = await w.school.client.get(
+      `${API}/admin/stats?from=${day}&to=${day}&departmentId=${catalog.departmentId}&page=501&pageSize=1`,
+    );
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json<StatsResponse>();
+  };
+
+  const holder = await t.ctx.db.pool.connect();
+  let first: StatsResponse;
+  try {
+    await holder.query('begin');
+    // Pause the first batch's schedule read after the report has counted every room.
+    await holder.query('lock table room_day_exceptions in access exclusive mode');
+    const reading = load();
+    await lockWaiters(t);
+    await holder.query("update bookings set status = 'approved' where id = $1", [bookingIds[0]]);
+    await holder.query('commit');
+    first = await reading;
+  } finally {
+    await holder.query('rollback');
+    holder.release();
+  }
+  const pending = { bookings: { pending: 1, approved: 0 }, approvedMinutes: 0 };
+  const approved = { bookings: { pending: 0, approved: 1 }, approvedMinutes: 90 };
+  expect(first).toMatchObject({
+    total: 501,
+    items: [{ room: { id: last }, ...pending }],
+    totals: pending,
+  });
+  expect(await load()).toMatchObject({
+    items: [{ room: { id: last }, ...approved }],
+    totals: approved,
+  });
+});
 
 it('reports the same approval state in the totals, trend and applicant groups', async () => {
   const room = await w.room();

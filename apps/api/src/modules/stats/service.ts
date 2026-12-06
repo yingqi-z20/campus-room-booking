@@ -3,13 +3,14 @@ import {
   diffDays,
   eachDay,
   mondayOf,
-  overlaps,
   weekday,
   type CsvValue,
+  type Slot,
 } from '@rooms/shared';
 import {
   defaultOrder,
   STATS_DAILY_DAYS,
+  utilizationOf,
   type ApplicantDepartment,
   type GroupStats,
   type HourCell,
@@ -19,6 +20,7 @@ import {
   type SortOrder,
   type StatsFilter,
   type StatsOverview,
+  type StatsResponse,
   type StatsSort,
   type UsageFigures,
 } from '@rooms/shared/contracts';
@@ -54,7 +56,7 @@ interface Counts {
   checked_in: number;
   no_show: number;
   excused: number;
-  decision_hours_sum: number | null;
+  decision_seconds_sum: number | null;
   decisions: number;
   waiting_hours_sum: number | null;
   waiting: number;
@@ -85,7 +87,14 @@ const ROOM_FIELDS = sql`r.id, r.code, r.name, r.name_en, r.enabled,
   json_build_object('id', d.id, 'code', d.code, 'name', d.name, 'nameEn', d.name_en) as department`;
 const ROOM_FROM = sql`from rooms r join departments d on d.id = r.department_id`;
 const ROOM_SELECT = sql`select ${ROOM_FIELDS} ${ROOM_FROM}`;
-const ROOM_ORDER = sql`order by d.sort, d.code, r.code, r.id`;
+const CATALOG_KEYS = sql`d.sort, d.code, r.code, r.id`;
+const ROOM_ORDER = sql`order by ${CATALOG_KEYS}`;
+const MANUAL_DECISION = sql`b.decided_by is not null and b.status in ('approved', 'rejected')
+  and b.outcome_reason is distinct from 'superseded'`;
+const SECONDS_PER_TENTH_HOUR = 360;
+const DECISION_SECONDS = sql`sum(extract(epoch from b.decided_at - b.created_at))
+  filter (where ${MANUAL_DECISION})`;
+const DECISIONS = sql`count(*) filter (where ${MANUAL_DECISION})`;
 
 /** A day, or a campus week cut to the period. */
 interface Bucket {
@@ -121,6 +130,7 @@ export function trendBuckets(
  */
 interface Spread {
   dates: readonly string[];
+  dayIndex: ReadonlyMap<string, number>;
   /** The trend bucket of each day. */
   bucket: Uint16Array;
   /** The first hour cell of each day's weekday: (weekday − 1) × 24. */
@@ -144,6 +154,7 @@ function newSpread(dates: readonly string[], buckets: readonly Bucket[]): Spread
   }
   return {
     dates,
+    dayIndex: new Map(dates.map((day, i) => [day, i])),
     bucket,
     hourBase,
     open: new Float64Array(buckets.length),
@@ -154,101 +165,117 @@ function newSpread(dates: readonly string[], buckets: readonly Bucket[]): Spread
 }
 
 /** Adds the minutes of [start, end) to the hour cells of a day, `base` being its first. */
-function addHours(cells: Float64Array, base: number, start: number, end: number): void {
+function addHours(cells: Float64Array, base: number, start: number, end: number, weight = 1): void {
   for (let h = Math.floor(start / 60); h * 60 < end; h++) {
     const i = base + h;
-    cells[i] = (cells[i] ?? 0) + Math.min(end, h * 60 + 60) - Math.max(start, h * 60);
+    cells[i] = (cells[i] ?? 0) + weight * (Math.min(end, h * 60 + 60) - Math.max(start, h * 60));
   }
 }
 
-/**
- * Raw figures of the rooms `ids` over the range (one pass over their bookings); with
- * `spread`, also adds their opening hours and approved time to it.
- */
+/** Count the day's opening for one room and add it to the charts for `weight` rooms. */
+function opening(slots: readonly Slot[], spread: Spread | undefined, day: number, weight: number) {
+  let minutes = 0;
+  for (const slot of slots) {
+    minutes += slot.end - slot.start;
+    if (spread) addHours(spread.cellOpen, spread.hourBase[day] ?? 0, slot.start, slot.end, weight);
+  }
+  if (spread) {
+    const bucket = spread.bucket[day] ?? 0;
+    spread.open[bucket] = (spread.open[bucket] ?? 0) + minutes * weight;
+  }
+  return minutes;
+}
+
+/** One aggregate per matching resource. Large reports can fetch all counts in one scan. */
+async function bookingCounts(q: Queryable, ids: readonly string[], f: Filter) {
+  const days = sql.join(dayRange(f.from, f.to), sql` and `);
+  const rows = await q.query<Counts>(sql`
+    select b.room_id, count(*)::int as total,
+           count(*) filter (where b.status = 'pending')::int as pending,
+           count(*) filter (where b.status = 'approved')::int as approved,
+           count(*) filter (where b.status = 'rejected')::int as rejected,
+           count(*) filter (where b.status = 'cancelled')::int as cancelled,
+           count(*) filter (where b.status = 'revoked')::int as revoked,
+           count(*) filter (where b.status = 'expired')::int as expired,
+           count(*) filter (where b.attendance = 'checked_in')::int as checked_in,
+           count(*) filter (where b.attendance = 'no_show')::int as no_show,
+           count(*) filter (where b.attendance = 'excused')::int as excused,
+           ${DECISION_SECONDS} as decision_seconds_sum, ${DECISIONS}::int as decisions,
+           sum(extract(epoch from app_now() - b.created_at) / 3600)
+             filter (where b.status = 'pending') as waiting_hours_sum,
+           count(*) filter (where b.status = 'pending')::int as waiting,
+           sum(v.score) as rating_sum,
+           count(v.score)::int as ratings
+    from bookings b
+    left join reviews v on v.booking_id = b.id and v.room_id = any(${sql.param(ids)}::uuid[])
+      and ${visibleReview('v', 'b')}
+    where b.room_id = any(${sql.param(ids)}::uuid[]) and ${days}
+    group by b.room_id`);
+  return new Map(rows.map((row) => [row.room_id, row]));
+}
+
+/** Raw figures of one batch. The overview also accumulates its trend and hour cells. */
 async function figures(
   q: Queryable,
   ids: readonly string[],
   f: Filter,
   spread?: Spread,
+  reportCounts?: ReadonlyMap<string, Counts>,
 ): Promise<Map<string, Part>> {
   const out = new Map<string, Part>();
   if (ids.length === 0) return out;
   const days = sql.join(dayRange(f.from, f.to), sql` and `);
   const [counts, approved, book] = await Promise.all([
-    q.query<Counts>(sql`
-      select b.room_id, count(*)::int as total,
-             count(*) filter (where b.status = 'pending')::int as pending,
-             count(*) filter (where b.status = 'approved')::int as approved,
-             count(*) filter (where b.status = 'rejected')::int as rejected,
-             count(*) filter (where b.status = 'cancelled')::int as cancelled,
-             count(*) filter (where b.status = 'revoked')::int as revoked,
-             count(*) filter (where b.status = 'expired')::int as expired,
-             count(*) filter (where b.attendance = 'checked_in')::int as checked_in,
-             count(*) filter (where b.attendance = 'no_show')::int as no_show,
-             count(*) filter (where b.attendance = 'excused')::int as excused,
-             sum(extract(epoch from b.decided_at - b.created_at) / 3600)
-               filter (where b.decided_by is not null and b.status in ('approved', 'rejected')
-                         and b.outcome_reason is distinct from 'superseded') as decision_hours_sum,
-             count(*) filter (where b.decided_by is not null and b.status in ('approved', 'rejected')
-                                and b.outcome_reason is distinct from 'superseded')::int as decisions,
-             sum(extract(epoch from app_now() - b.created_at) / 3600)
-               filter (where b.status = 'pending') as waiting_hours_sum,
-             count(*) filter (where b.status = 'pending')::int as waiting,
-             sum(v.score) filter (where ${visibleReview('v')}) as rating_sum,
-             count(v.score) filter (where ${visibleReview('v')})::int as ratings
-      from bookings b
-      -- A review's room is its booking's room; repeating the room filter here lets
-      -- PostgreSQL read only these rooms' reviews instead of all of them.
-      left join reviews v on v.booking_id = b.id and v.room_id = any(${sql.param(ids)}::uuid[])
-      where b.room_id = any(${sql.param(ids)}::uuid[]) and ${days}
-      group by b.room_id`),
+    reportCounts ?? bookingCounts(q, ids, f),
     q.query<{ room_id: string; day: string; start_min: number; end_min: number }>(sql`
       select b.room_id, b.day, b.start_min, b.end_min from bookings b
       where b.room_id = any(${sql.param(ids)}::uuid[]) and ${days} and b.status = 'approved'`),
     loadScheduleBook(q, ids, f.from, f.to),
   ]);
-  // Approved time by room, then day (nested maps: no key strings per room and day).
-  const takenByRoom = new Map<string, Map<string, { start: number; end: number }[]>>();
+  const takenByRoom = new Map<string, typeof approved>();
   for (const b of approved) {
-    let days = takenByRoom.get(b.room_id);
-    if (!days)
-      takenByRoom.set(b.room_id, (days = new Map<string, { start: number; end: number }[]>()));
-    const list = days.get(b.day);
-    if (list) list.push({ start: b.start_min, end: b.end_min });
-    else days.set(b.day, [{ start: b.start_min, end: b.end_min }]);
+    const bookings = takenByRoom.get(b.room_id);
+    if (bookings) bookings.push(b);
+    else takenByRoom.set(b.room_id, [b]);
+  }
+  const groups = new Map<string, [string, ...string[]]>();
+  for (const id of ids) {
+    const key = book.regularScheduleKey(id, f.from);
+    const group = groups.get(key);
+    if (group) group.push(id);
+    else groups.set(key, [id]);
   }
   const dates = spread?.dates ?? eachDay(f.from, f.to);
-  const countsOf = new Map(counts.map((c) => [c.room_id, c]));
-  for (const id of ids) {
-    const takenOn = takenByRoom.get(id);
-    let open = 0;
-    let used = 0;
+  for (const group of groups.values()) {
+    const representative = group[0];
+    let regular = 0;
     for (let i = 0; i < dates.length; i++) {
-      const day = dates[i] as string;
-      const taken = takenOn?.get(day);
-      const bucket = spread?.bucket[i] ?? 0;
-      const base = spread?.hourBase[i] ?? 0;
-      // Slots never overlap one another, nor do approved bookings: nothing counts twice.
-      for (const s of book.slots(id, day)) {
-        open += s.end - s.start;
-        if (spread) {
-          spread.open[bucket] = (spread.open[bucket] ?? 0) + s.end - s.start;
-          addHours(spread.cellOpen, base, s.start, s.end);
-        }
-        if (!taken) continue;
-        for (const b of taken) {
-          if (!overlaps(s, b)) continue;
-          const start = Math.max(s.start, b.start);
-          const end = Math.min(s.end, b.end);
+      regular += opening(book.regular(representative, dates[i] as string), spread, i, group.length);
+    }
+    for (const id of group) {
+      let open = regular;
+      for (const day of book.exceptionDays(id)) {
+        const i = spread?.dayIndex.get(day) ?? 0;
+        open -= opening(book.regular(id, day), spread, i, -1);
+        open += opening(book.slots(id, day), spread, i, 1);
+      }
+      let used = 0;
+      for (const b of takenByRoom.get(id) ?? []) {
+        const i = spread?.dayIndex.get(b.day) ?? 0;
+        const bucket = spread?.bucket[i] ?? 0;
+        for (const s of book.slots(id, b.day)) {
+          const start = Math.max(s.start, b.start_min);
+          const end = Math.min(s.end, b.end_min);
+          if (end <= start) continue;
           used += end - start;
           if (spread) {
             spread.used[bucket] = (spread.used[bucket] ?? 0) + end - start;
-            addHours(spread.cellUsed, base, start, end);
+            addHours(spread.cellUsed, spread.hourBase[i] ?? 0, start, end);
           }
         }
       }
+      out.set(id, { counts: counts.get(id), open, used });
     }
-    out.set(id, { counts: countsOf.get(id), open, used });
   }
   return out;
 }
@@ -261,8 +288,10 @@ async function partsOf(
   spread?: Spread,
 ): Promise<Map<string, Part>> {
   const out = new Map<string, Part>();
+  // Approved spans and schedules stay batched. Counts already fit in the per-resource map.
+  const counts = ids.length > CHUNK ? await bookingCounts(q, ids, f) : undefined;
   for (let i = 0; i < ids.length; i += CHUNK) {
-    for (const [id, part] of await figures(q, ids.slice(i, i + CHUNK), f, spread)) {
+    for (const [id, part] of await figures(q, ids.slice(i, i + CHUNK), f, spread, counts)) {
       out.set(id, part);
     }
   }
@@ -270,6 +299,13 @@ async function partsOf(
 }
 
 const round = (n: number, digits: number) => Math.round(n * 10 ** digits) / 10 ** digits;
+const csvPercent = new Intl.NumberFormat('en', { style: 'percent', maximumFractionDigits: 1 });
+
+/** Round the mean once, in tenths of an hour, as in the decision sort. */
+function meanDecisionHours(seconds: number, decisions: number): number | null {
+  if (decisions === 0) return null;
+  return Math.floor(seconds / (decisions * SECONDS_PER_TENTH_HOUR) + 0.5) / 10;
+}
 
 function toFigures(parts: Iterable<Part>): UsageFigures {
   const list = [...parts];
@@ -298,7 +334,10 @@ function toFigures(parts: Iterable<Part>): UsageFigures {
       noShow: sum((c) => c.no_show),
       excused: sum((c) => c.excused),
     },
-    decisionHours: decisions > 0 ? round(sum((c) => c.decision_hours_sum) / decisions, 1) : null,
+    decisionHours: meanDecisionHours(
+      sum((c) => c.decision_seconds_sum),
+      decisions,
+    ),
     waitingHours: waiting > 0 ? round(sum((c) => c.waiting_hours_sum) / waiting, 1) : null,
     rating: {
       average: ratings > 0 ? round(sum((c) => c.rating_sum) / ratings, 2) : null,
@@ -325,7 +364,7 @@ function toRoomStats(room: RoomRow, part: Part): RoomStats {
 const RANK: Record<Exclude<StatsSort, 'room'>, (s: UsageFigures) => number | null> = {
   requests: (s) => s.bookings.total,
   approved: (s) => s.bookings.approved,
-  utilization: (s) => s.utilization,
+  utilization: utilizationOf,
   noShow: (s) => s.attendance.noShow,
   decision: (s) => s.decisionHours,
   rating: (s) => s.rating.average,
@@ -354,7 +393,7 @@ type RoomStatsQuery = Filter & {
   order?: SortOrder;
 };
 
-/** All matching figures are needed for totals or for ordering by a figure before paging. */
+/** Totals and utilization rankings require opening hours for every matching resource. */
 async function rankedPage(q: Queryable, viewerId: string, query: RoomStatsQuery) {
   const all = await q.query<RoomRow>(
     sql`${ROOM_SELECT} where ${roomWhere(viewerId, query)} ${ROOM_ORDER}`,
@@ -374,9 +413,13 @@ async function rankedPage(q: Queryable, viewerId: string, query: RoomStatsQuery)
   return { items: items.slice(start, start + query.pageSize), total: all.length, parts };
 }
 
-/** The original stats response includes totals across every page. */
-export async function roomStats(q: Queryable, viewerId: string, query: RoomStatsQuery) {
-  const { items, total, parts } = await rankedPage(q, viewerId, query);
+/** The original stats response includes totals across every page in the same snapshot. */
+export async function roomStats(
+  db: Pick<Database, 'readSnapshot'>,
+  viewerId: string,
+  query: RoomStatsQuery,
+): Promise<StatsResponse> {
+  const { items, total, parts } = await db.readSnapshot((q) => rankedPage(q, viewerId, query));
   return {
     items,
     total,
@@ -388,7 +431,7 @@ export async function roomStats(q: Queryable, viewerId: string, query: RoomStats
   };
 }
 
-/** The dashboard already has totals. In catalog order, paginate before loading any schedules. */
+/** The dashboard already has totals. Only utilization needs every matching schedule. */
 export function roomStatsPage(
   db: Pick<Database, 'readSnapshot'>,
   viewerId: string,
@@ -397,28 +440,61 @@ export function roomStatsPage(
   return db.readSnapshot((q) => readRoomStatsPage(q, viewerId, query));
 }
 
+/** Scale the means exactly as in toFigures before comparing them; ties retain catalog order. */
+const BOOKING_RANK: Record<Exclude<StatsSort, 'room' | 'utilization'>, SQL> = {
+  requests: sql`count(b.id)`,
+  approved: sql`count(*) filter (where b.status = 'approved')`,
+  noShow: sql`count(*) filter (where b.attendance = 'no_show')`,
+  decision: sql`floor(coalesce(${DECISION_SECONDS}, 0)::float8
+    / nullif(${DECISIONS} * ${SECONDS_PER_TENTH_HOUR}, 0) + 0.5)`,
+  rating: sql`floor(sum(v.score)::float8 / nullif(count(v.score), 0) * 100 + 0.5)`,
+};
+
+function pageSource(
+  where: SQL,
+  query: RoomStatsQuery,
+  sort: Exclude<StatsSort, 'utilization'>,
+): SQL {
+  if (sort === 'room') {
+    const order =
+      query.order === 'desc'
+        ? sql`order by d.sort desc, d.code desc, r.code desc, r.id desc`
+        : ROOM_ORDER;
+    return sql`${ROOM_FROM} where ${where} ${order}`;
+  }
+  const days = sql.join(dayRange(query.from, query.to), sql` and `);
+  const reviews =
+    sort === 'rating'
+      ? sql`left join reviews v on v.booking_id = b.id and v.room_id = r.id and ${visibleReview('v', 'b')}`
+      : sql``;
+  const direction = query.order === 'asc' ? sql`asc` : sql`desc`;
+  return sql`${ROOM_FROM}
+    left join bookings b on b.room_id = r.id and ${days}
+    ${reviews}
+    where ${where} group by r.id, d.id
+    order by ${BOOKING_RANK[sort]} ${direction} nulls last, ${CATALOG_KEYS}`;
+}
+
 async function readRoomStatsPage(
   q: Queryable,
   viewerId: string,
   query: RoomStatsQuery,
 ): Promise<RoomStatsPage> {
   const { page, pageSize, sort = 'room' } = query;
-  if (sort !== 'room') {
+  if (sort === 'utilization') {
     const { items, total } = await rankedPage(q, viewerId, query);
     return { items, total, page, pageSize };
   }
   const offset = (page - 1) * pageSize;
-  const from = sql`${ROOM_FROM} where ${roomWhere(viewerId, query)}`;
-  const order =
-    query.order === 'desc'
-      ? sql`order by d.sort desc, d.code desc, r.code desc, r.id desc`
-      : ROOM_ORDER;
+  const where = roomWhere(viewerId, query);
   const rows = await q.query<RoomRow & { total: number }>(sql`
-    select ${ROOM_FIELDS}, count(*) over () as total ${from} ${order}
+    select ${ROOM_FIELDS}, count(*) over () as total ${pageSource(where, query, sort)}
     limit ${pageSize} offset ${offset}`);
   let total = rows[0]?.total ?? 0;
   if (!rows.length && offset > 0) {
-    const count = await q.one<{ total: number }>(sql`select count(*) as total ${from}`);
+    const count = await q.one<{ total: number }>(
+      sql`select count(*) as total from rooms r where ${where}`,
+    );
     total = count?.total ?? 0;
   }
   const parts = await figures(
@@ -505,14 +581,13 @@ async function readOverview(q: Queryable, viewerId: string, f: Filter): Promise<
           from bookings b join users u on u.id = b.user_id
           where b.room_id = any(${sql.param(ids)}::uuid[]) and ${days}
           group by b.day, u.department_id`);
-  const dayIndex = new Map(dates.map((day, i) => [day, i]));
   const counted = buckets.map(() => ({ requests: 0, approved: 0 }));
   const applicants = new Map<
     string | null,
     { requests: number; approved: number; booked: number }
   >();
   for (const row of requests) {
-    const i = dayIndex.get(row.day);
+    const i = spread.dayIndex.get(row.day);
     const bucket = i === undefined ? undefined : counted[spread.bucket[i] ?? 0];
     if (bucket) {
       bucket.requests += row.requests;
@@ -613,6 +688,7 @@ export async function statsCsvRows(
     );
     for (const room of chunk) {
       const s = toRoomStats(room, map.get(room.id) ?? NO_PART);
+      const utilization = utilizationOf(s);
       rows.push([
         room.code,
         en ? (room.name_en ?? room.name) : room.name,
@@ -627,7 +703,7 @@ export async function statsCsvRows(
         s.bookings.expired,
         s.openMinutes,
         s.approvedMinutes,
-        s.utilization === null ? '' : `${round(s.utilization * 100, 1)}%`,
+        utilization === null ? '' : csvPercent.format(utilization),
         s.attendance.checkedIn,
         s.attendance.noShow,
         s.attendance.excused,

@@ -351,11 +351,14 @@ interface Scenario {
   run: (q: Queryable & Pick<Database, 'readSnapshot'>) => Promise<unknown>;
 }
 
-/** The dashboard opens on the last 30 campus days, in catalog order. */
+/** The dashboard includes today in its default 30 campus days. */
+function dashboardRange(today: string) {
+  return { from: addDays(today, -29), to: today };
+}
+
 function dashboardRoomPage(today: string, page: number) {
   return {
-    from: addDays(today, -29),
-    to: today,
+    ...dashboardRange(today),
     sort: 'room',
     order: 'asc',
     page: String(page),
@@ -366,6 +369,7 @@ function dashboardRoomPage(today: string, page: number) {
 function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
   const p = f.people;
   const month = { from: addDays(f.today, -30), to: f.today };
+  const overviewQuery = StatsOverviewQuery.parse(dashboardRange(f.today));
   const previewRows = Array.from({ length: 10 }, (_, i) => ({
     roomId: f.studyRoom,
     day: addDays(f.today, 1 + i),
@@ -465,11 +469,11 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
     },
     {
       name: '使用统计概览：院系，近 30 天',
-      run: (q) => statsOverview(q, p.department, StatsOverviewQuery.parse(month)),
+      run: (q) => statsOverview(q, p.department, overviewQuery),
     },
     {
       name: '使用统计概览：校级，近 30 天',
-      run: (q) => statsOverview(q, p.school, StatsOverviewQuery.parse(month)),
+      run: (q) => statsOverview(q, p.school, overviewQuery),
     },
     {
       name: '评价管理：校级',
@@ -709,6 +713,7 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
     school: await signIn(db, p.school),
   };
   const month = `from=${addDays(f.today, -30)}&to=${f.today}`;
+  const overviewPath = `/admin/stats/overview?${new URLSearchParams(dashboardRange(f.today)).toString()}`;
   const roomPagePath = (page: number) =>
     `/admin/stats/rooms?${new URLSearchParams(dashboardRoomPage(f.today, page)).toString()}`;
   const previewRows = Array.from({ length: 10 }, (_, i) => ({
@@ -857,13 +862,13 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
     {
       name: 'GET /admin/stats/overview（院系，近 30 天）',
       session: as.department,
-      call: { method: 'GET', path: `/admin/stats/overview?${month}` },
+      call: { method: 'GET', path: overviewPath },
       mix: 1,
     },
     {
       name: 'GET /admin/stats/overview（校级，近 30 天）',
       session: as.school,
-      call: { method: 'GET', path: `/admin/stats/overview?${month}` },
+      call: { method: 'GET', path: overviewPath },
       mix: 0,
       heavy: true,
     },

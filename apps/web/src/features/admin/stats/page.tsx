@@ -5,6 +5,7 @@ import {
   type ApplicantDepartment,
   type BookingStatus,
   type GroupStats,
+  type NamedRef,
   type SortOrder,
   type StatsOverview,
   type StatsSort,
@@ -283,47 +284,33 @@ export function StatsPage() {
       {!filter ? (
         <Loading />
       ) : issue ? null : (
-        <StatsBody
-          filter={filter}
-          filtered={filtered}
-          today={today}
-          rooms={{
-            ...filter,
-            page,
-            pageSize: STATS_ROOM_PAGE_SIZE,
-            sort: sort.sort,
-            order: sort.order,
-          }}
-          page={page}
-          sort={sort}
-          onPage={(p) => patch({ page: p === 1 ? null : String(p) })}
-          onSort={(choice) => patch(sortParams(choice))}
-          onDepartment={(id) => patch({ departmentId: id, roomId: null })}
-        />
+        <div className="flex flex-col gap-5">
+          <Overview
+            filter={filter}
+            today={today}
+            onDepartment={(id) => patch({ departmentId: id, roomId: null })}
+          />
+          <RoomList
+            query={{ ...filter, page, pageSize: STATS_ROOM_PAGE_SIZE, ...sort }}
+            filtered={filtered}
+            page={page}
+            sort={sort}
+            onPage={(p) => patch({ page: p === 1 ? null : String(p) })}
+            onSort={(choice) => patch(sortParams(choice))}
+          />
+        </div>
       )}
     </>
   );
 }
 
-function StatsBody({
+function Overview({
   filter,
-  filtered,
   today,
-  rooms,
-  page,
-  sort,
-  onPage,
-  onSort,
   onDepartment,
 }: {
   filter: Query;
-  filtered: boolean;
   today: string;
-  rooms: Query;
-  page: number;
-  sort: { sort: StatsSort; order: SortOrder };
-  onPage: (page: number) => void;
-  onSort: (choice: SortChoice) => void;
   onDepartment: (id: string) => void;
 }) {
   const { t } = useI18n();
@@ -333,40 +320,35 @@ function StatsBody({
     return <ErrorState error={overview.error} onRetry={() => void overview.refetch()} />;
   }
   const data = overview.data;
-  if (data.rooms === 0) {
-    return <EmptyState title={filtered ? t('stats.emptyFiltered') : t('stats.empty')} />;
-  }
+  if (data.rooms === 0) return null;
   const stale = overview.isPlaceholderData;
   const groups = data.byDepartment.length > 1 || data.byBuilding.length > 1;
   return (
-    <div className="flex flex-col gap-5">
-      <div
-        aria-busy={stale || undefined}
-        className={cn('flex flex-col gap-5 transition-opacity', stale && 'opacity-60')}
+    <div
+      aria-busy={stale || undefined}
+      className={cn('flex flex-col gap-5 transition-opacity', stale && 'opacity-60')}
+    >
+      <Totals figures={data.totals} />
+      <Card
+        title={t('stats.trend')}
+        description={data.interval === 'day' ? t('stats.trendByDay') : t('stats.trendByWeek')}
       >
-        <Totals figures={data.totals} />
+        <TrendChart points={data.trend} interval={data.interval} today={today} />
+      </Card>
+      <div className="grid gap-5 xl:grid-cols-3">
         <Card
-          title={t('stats.trend')}
-          description={data.interval === 'day' ? t('stats.trendByDay') : t('stats.trendByWeek')}
+          className="xl:col-span-2"
+          title={t('stats.hours')}
+          description={t('stats.hoursDescription')}
         >
-          <TrendChart points={data.trend} interval={data.interval} today={today} />
+          <HourHeat cells={data.hours} />
         </Card>
-        <div className="grid gap-5 xl:grid-cols-3">
-          <Card
-            className="xl:col-span-2"
-            title={t('stats.hours')}
-            description={t('stats.hoursDescription')}
-          >
-            <HourHeat cells={data.hours} />
-          </Card>
-          <div className="flex min-w-0 flex-col gap-5">
-            <Outcomes overview={data} />
-            <Applicants rows={data.byApplicantDepartment} />
-          </div>
+        <div className="flex min-w-0 flex-col gap-5">
+          <Outcomes overview={data} />
+          <Applicants rows={data.byApplicantDepartment} />
         </div>
-        {groups ? <Groups overview={data} onDepartment={onDepartment} /> : null}
       </div>
-      <RoomList query={rooms} page={page} sort={sort} onPage={onPage} onSort={onSort} />
+      {groups ? <Groups overview={data} onDepartment={onDepartment} /> : null}
     </div>
   );
 }
@@ -393,10 +375,25 @@ function Outcomes({ overview }: { overview: StatsOverview }) {
   );
 }
 
+/** Include the code when two groups have the same name in the reader's language. */
+function useGroupLabel(groups: readonly (NamedRef | null)[]) {
+  const format = useFormat();
+  const counts = new Map<string, number>();
+  for (const group of groups) {
+    if (!group) continue;
+    const name = format.name(group);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return (group: NamedRef) => {
+    const name = format.name(group);
+    return counts.get(name) === 1 ? name : `${name} · ${group.code}`;
+  };
+}
+
 /** Who books these rooms: approved time by the department of the people who asked. */
 function Applicants({ rows }: { rows: readonly ApplicantDepartment[] }) {
   const { t } = useI18n();
-  const format = useFormat();
+  const label = useGroupLabel(rows.map((r) => r.department));
   const hours = useHours();
   const named = rows.filter((r) => r.department !== null);
   const none = rows.find((r) => r.department === null);
@@ -410,7 +407,7 @@ function Applicants({ rows }: { rows: readonly ApplicantDepartment[] }) {
   const bars: BarRow[] = [...shown, ...(none ? [none] : [])].map((r) => ({
     key: r.department?.id ?? (r === none ? 'none' : 'others'),
     label: r.department
-      ? format.name(r.department)
+      ? label(r.department)
       : r === none
         ? t('stats.noDepartment')
         : t('stats.otherDepartments', { count: others }),
@@ -446,7 +443,6 @@ function Groups({
   onDepartment: (id: string) => void;
 }) {
   const { t } = useI18n();
-  const format = useFormat();
   const [choice, setChoice] = useState<GroupBy>('department');
   const groupsOf = (by: GroupBy) =>
     by === 'department' ? overview.byDepartment : overview.byBuilding;
@@ -454,11 +450,7 @@ function Groups({
   const by = offered.includes(choice) ? choice : (offered[0] ?? choice);
   const heading = by === 'department' ? t('admin.common.department') : t('admin.common.building');
   const groups = groupsOf(by);
-  const nameCounts = new Map<string, number>();
-  for (const { group } of groups) {
-    const name = format.name(group);
-    nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
-  }
+  const label = useGroupLabel(groups.map((g) => g.group));
   return (
     <Card
       title={t('stats.groups')}
@@ -482,20 +474,17 @@ function Groups({
       <FigureTable
         label={heading}
         headLabel={heading}
-        rows={groups.map((g) => {
-          const name = format.name(g.group);
-          return {
-            key: g.group.id,
-            figures: g,
-            head: (
-              <GroupName
-                group={g}
-                name={nameCounts.get(name) === 1 ? name : `${name} · ${g.group.code}`}
-                onFilter={by === 'department' ? () => onDepartment(g.group.id) : undefined}
-              />
-            ),
-          };
-        })}
+        rows={groups.map((g) => ({
+          key: g.group.id,
+          figures: g,
+          head: (
+            <GroupName
+              group={g}
+              name={label(g.group)}
+              onFilter={by === 'department' ? () => onDepartment(g.group.id) : undefined}
+            />
+          ),
+        }))}
       />
     </Card>
   );
@@ -534,12 +523,14 @@ function GroupName({
 
 function RoomList({
   query,
+  filtered,
   page,
   sort,
   onPage,
   onSort,
 }: {
   query: Query;
+  filtered: boolean;
   page: number;
   sort: { sort: StatsSort; order: SortOrder };
   onPage: (page: number) => void;
@@ -547,6 +538,9 @@ function RoomList({
 }) {
   const { t } = useI18n();
   const stats = useRoomStatsPage(query);
+  if (stats.isSuccess && stats.data.total === 0 && !stats.isPlaceholderData) {
+    return <EmptyState title={filtered ? t('stats.emptyFiltered') : t('stats.empty')} />;
+  }
   const stale = stats.isPlaceholderData;
   return (
     <Card

@@ -47,7 +47,7 @@ export const IMPORT_HEADERS: {
   },
   rooms: {
     code: ['Resource code', '资源编号', 'code', '编号', 'roomcode', '房间编号', '房间号'],
-    name: ['Resource name', '资源名称', 'name', '名称', 'Room name', '房间名称'],
+    name: ['name', '资源名称', '名称', '房间名称'],
     nameEn: ['name_en', 'nameen', 'englishname', '英文名称', '英文名'],
     campus: ['campus', '校区'],
     building: ['Location', '地点', 'building', '楼宇', '楼栋', '建筑'],

@@ -28,7 +28,7 @@ export function BarList({
       {rows.map((r) => (
         <li key={r.key} className="min-w-0">
           <div className="flex items-center justify-between gap-3 text-sm">
-            <span className="min-w-0 truncate text-ink">{r.label}</span>
+            <span className="min-w-0 wrap-anywhere text-ink">{r.label}</span>
             <span className="shrink-0 text-xs text-muted tabular-nums">{r.figure}</span>
           </div>
           <div aria-hidden className="mt-1.5 h-2 overflow-hidden rounded-full bg-brand-soft">

@@ -1,4 +1,4 @@
-import type { HourCell } from '@rooms/shared/contracts';
+import { utilizationOf, type HourCell } from '@rooms/shared/contracts';
 import { useMemo } from 'react';
 import { useFormat } from '../../../i18n/format.ts';
 import { useI18n } from '../../../i18n/index.ts';
@@ -6,7 +6,7 @@ import { cn } from '../../../ui/button.tsx';
 import { useHours } from './figures.tsx';
 import { HEAT_STEPS, heatStep } from './scale.ts';
 
-const ratioOf = (c: HourCell) => (c.openMinutes > 0 ? c.approvedMinutes / c.openMinutes : 0);
+const ratioOf = (c: HourCell) => utilizationOf(c) ?? 0;
 
 /**
  * Utilization by weekday (columns, as in the booking calendar) and hour of the day (rows).
@@ -95,15 +95,17 @@ export function HourHeat({ cells }: { cells: readonly HourCell[] }) {
         aria-hidden
         className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted"
       >
-        <span className="flex items-center gap-1.5">
-          {t('stats.heatLow')}
-          <span className="flex gap-0.5">
-            {HEAT_STEPS.map((s) => (
-              <span key={s.share} className={cn('size-3.5 rounded-xs', s.className)} />
-            ))}
+        {max > 0 ? (
+          <span className="flex items-center gap-1.5">
+            {t('stats.heatLow')}
+            <span className="flex gap-0.5">
+              {HEAT_STEPS.map((s) => (
+                <span key={s.share} className={cn('size-3.5 rounded-xs', s.className)} />
+              ))}
+            </span>
+            {t('stats.heatHigh', { max: percent.format(max) })}
           </span>
-          {t('stats.heatHigh', { max: percent.format(max) })}
-        </span>
+        ) : null}
         <span className="flex items-center gap-1.5">
           <span className="size-3.5 rounded-xs bg-paper ring-1 ring-line ring-inset" />
           {t('stats.hourClosed')}

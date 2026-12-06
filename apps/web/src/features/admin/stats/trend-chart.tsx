@@ -1,4 +1,4 @@
-import type { TrendPoint } from '@rooms/shared/contracts';
+import { utilizationOf, type TrendPoint } from '@rooms/shared/contracts';
 import { useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 import { useFormat } from '../../../i18n/format.ts';
 import { useI18n } from '../../../i18n/index.ts';
@@ -6,9 +6,6 @@ import { cn } from '../../../ui/button.tsx';
 import { Table, Td, Th } from '../../../ui/table.tsx';
 import { useHours } from './figures.tsx';
 import { countAxisMax, FUTURE_BAR, shareAxisMax, tickIndexes } from './scale.ts';
-
-const utilizationOf = (p: TrendPoint) =>
-  p.openMinutes > 0 ? p.approvedMinutes / p.openMinutes : null;
 
 /** One stacked column: its parts from the baseline up, as shares of the axis. */
 interface Column {
@@ -50,6 +47,7 @@ export function TrendChart({
   const countTop = countAxisMax(Math.max(0, ...points.map((p) => p.requests)));
   const future = points.map((p) => p.from > today);
   const anyFuture = future.some(Boolean);
+  const approvedColor = (i: number) => (future[i] ? FUTURE_BAR.className : 'bg-brand');
 
   const when = (p: TrendPoint) =>
     interval === 'day'
@@ -95,14 +93,14 @@ export function TrendChart({
           : [
               {
                 share: Math.min(1, s / shareTop),
-                className: future[i] ? FUTURE_BAR.className : 'bg-brand',
+                className: approvedColor(i),
               },
             ],
     };
   });
-  const requestColumns: Column[] = points.map((p) => ({
+  const requestColumns: Column[] = points.map((p, i) => ({
     parts: [
-      { share: p.approved / countTop, className: 'bg-brand' },
+      { share: p.approved / countTop, className: approvedColor(i) },
       { share: (p.requests - p.approved) / countTop, className: 'bg-faint' },
     ],
   }));

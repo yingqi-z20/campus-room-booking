@@ -49,9 +49,15 @@ test('a failed model pick keeps unrelated resources out of a microscope search',
     .getByRole('link', { name: '预约助手' })
     .click();
   await page.getByRole('button', { name: '明天下午用两小时显微镜' }).click();
-  await expect(page.getByRole('heading', { name: '没有找到可以申请的时段' })).toBeVisible();
+  const heading = page.getByRole('heading', { name: '暂时无法确认哪些资源符合你的需求' });
+  await expect(heading).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: '暂时无法确认' })).toHaveCount(1);
+  await page.reload();
+  await expect(heading).toBeVisible();
   await expect(page.getByText('“显微镜”', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /^加入预约清单：/ })).toHaveCount(0);
+  await expectNoOverflow(page);
+  await snap(page, 'assistant-unconfirmed');
   await page.getByRole('link', { name: '去资源目录' }).click();
   await expect(page.getByLabel('搜索资源')).toHaveValue('显微镜');
 });

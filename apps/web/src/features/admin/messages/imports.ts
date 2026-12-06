@@ -22,7 +22,7 @@ export const imports = defineMessages(
     always: '必填，用于匹配',
     ruleRoomCode: '必填。更新时请沿用原编号的大小写，避免匹配到多项资源。',
     ruleRoomName:
-      '新建时必填。完整英文报表中的 Resource name 和 Room name 会被跳过。在导入模板中用这两种表头改名时，请保留英文名称列或地点列。也可用 name 明确指定主名称。',
+      '新建时必填。新建或改名请用 name 或“资源名称”列。回导英文报表时，Resource name 和 Room name 是显示名，预览会列出并跳过。',
     onCreate: '新建时必填',
     optional: '可选',
     personName: '姓名',
@@ -30,7 +30,8 @@ export const imports = defineMessages(
     ruleCampus: '可选，地点重名时用于区分',
     ruleBuilding: '新建时必填，名称或编号',
     ruleRoomDepartment: '新建时必填，名称或编号',
-    ruleCapacity: '新建时必填，正整数',
+    ruleCapacity:
+      '新建时必填，须为正整数。回导中文预约记录时，保留“预约编号”可跳过“人数”。若预览未跳过“人数”，请删除该列后重新上传。要改容量，请另填“容量”列。',
     ruleTags: '可选，多个标签用逗号、顿号或分号分隔',
     ruleTemplate: '新建时必填，填模板名称；已有资源请在「排期调整」中更换',
     upload: '上传并检查',
@@ -93,7 +94,7 @@ export const imports = defineMessages(
     ruleRoomCode:
       'Required. Use the original capitalization when updating a resource to avoid ambiguous matches.',
     ruleRoomName:
-      'Required for new resources. Full English reports skip Resource name and Room name. To rename with either heading in an import template, include the English name or location column. Use name to set the primary name explicitly.',
+      'Required for new resources. Use name to set or change the primary name. When importing an English report, the preview lists Resource name and Room name as skipped display names.',
     onCreate: 'Required for new ones',
     optional: 'Optional',
     personName: 'Name',
@@ -101,7 +102,8 @@ export const imports = defineMessages(
     ruleCampus: 'Optional; tells locations of the same name apart',
     ruleBuilding: 'Required for new resources; name or code',
     ruleRoomDepartment: 'Required for new resources; name or code',
-    ruleCapacity: 'Required for new resources; a whole number',
+    ruleCapacity:
+      'Enter a positive whole number for new resources. When importing a Chinese booking report, keeping the booking ID (预约编号) skips the attendee count (人数). If the preview includes 人数 as capacity, remove that column and upload again. Use a separate capacity column to change the resource capacity.',
     ruleTags: 'Optional; separate tags with commas or semicolons',
     ruleTemplate:
       'Required for new resources: the template name. Switch existing resources under Schedule changes.',

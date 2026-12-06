@@ -85,6 +85,12 @@ describe('historyTurn', () => {
     expect(turn).toMatchObject({ role: 'search', shown: [] });
     expect(turn).not.toHaveProperty('note');
     expect(AssistantTurn.safeParse(turn).success).toBe(true);
+    const unconfirmed = historyTurn({ ...reply, unconfirmed: true }, 'Could not confirm a match.');
+    expect(unconfirmed).toMatchObject({
+      role: 'search',
+      shown: [],
+      note: 'Could not confirm a match.',
+    });
   });
 
   it("repeats the model's question, or the fallback the person saw instead", () => {

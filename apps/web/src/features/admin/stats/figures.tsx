@@ -1,4 +1,10 @@
-import type { RoomStats, SortOrder, StatsSort, UsageFigures } from '@rooms/shared/contracts';
+import {
+  utilizationOf,
+  type RoomStats,
+  type SortOrder,
+  type StatsSort,
+  type UsageFigures,
+} from '@rooms/shared/contracts';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useFormat } from '../../../i18n/format.ts';
@@ -41,6 +47,7 @@ export function Totals({ figures }: { figures: UsageFigures }) {
   const hours = useHours();
   const { bookings: b, attendance: a, rating } = figures;
   const due = dueOf(figures);
+  const utilization = utilizationOf(figures);
   const decision = figures.decisionHours === null ? null : duration(figures.decisionHours);
   return (
     <dl
@@ -59,9 +66,9 @@ export function Totals({ figures }: { figures: UsageFigures }) {
       />
       <Tile
         label={t('stats.utilization')}
-        value={figures.utilization === null ? '—' : format.percentTenths(figures.utilization)}
+        value={utilization === null ? '—' : format.percentTenths(utilization)}
         detail={
-          figures.utilization === null
+          utilization === null
             ? t('stats.utilizationNone')
             : t('stats.utilizationDetail', {
                 used: hours(figures.approvedMinutes),
@@ -165,6 +172,7 @@ function useRowFigures(f: UsageFigures) {
   return {
     requests: format.number(f.bookings.total),
     approved: format.number(f.bookings.approved),
+    utilization: utilizationOf(f),
     noShow: due > 0 ? { count: format.number(f.attendance.noShow), of: format.number(due) } : null,
     decision: f.decisionHours === null ? null : duration(f.decisionHours).text,
     rating:
@@ -280,13 +288,12 @@ export function FigureTable({
 
 function FigureTableRow({ row }: { row: FigureRow }) {
   const f = useRowFigures(row.figures);
-  const { utilization } = row.figures;
   return (
     <tr>
       <Td className="min-w-48">{row.head}</Td>
       <Td className="text-right tabular-nums">{f.requests}</Td>
       <Td className="text-right tabular-nums">{f.approved}</Td>
-      <Td>{utilization === null ? NONE : <Meter ratio={utilization} />}</Td>
+      <Td>{f.utilization === null ? NONE : <Meter ratio={f.utilization} />}</Td>
       <Td className="text-right whitespace-nowrap tabular-nums">
         {f.noShow ? (
           <>
@@ -315,7 +322,6 @@ function FigureTableRow({ row }: { row: FigureRow }) {
 function FigureItem({ row }: { row: FigureRow }) {
   const { t } = useI18n();
   const f = useRowFigures(row.figures);
-  const { utilization } = row.figures;
   const facts: [string, ReactNode][] = [
     [t('stats.colRequests'), f.requests],
     [t('stats.colApproved'), f.approved],
@@ -329,7 +335,7 @@ function FigureItem({ row }: { row: FigureRow }) {
       <div className="mt-2 flex items-center gap-3 text-sm">
         <span className="shrink-0 text-xs text-muted">{t('stats.colUtilization')}</span>
         <div className="min-w-0 flex-1">
-          {utilization === null ? NONE : <Meter ratio={utilization} wide />}
+          {f.utilization === null ? NONE : <Meter ratio={f.utilization} wide />}
         </div>
       </div>
       <dl className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted">

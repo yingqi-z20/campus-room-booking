@@ -103,6 +103,8 @@ export const AssistantReply = z.discriminatedUnion('kind', [
     options: z.array(AssistantOption),
     /** The model's words on why these fit (plain text), if it gave any. */
     message: z.string().nullable(),
+    /** Bookable candidates existed, but neither the model nor the server could confirm a fit. */
+    unconfirmed: z.literal(true).optional(),
   }),
 ]);
 export type AssistantReply = z.infer<typeof AssistantReply>;

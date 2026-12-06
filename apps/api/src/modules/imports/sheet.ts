@@ -6,7 +6,6 @@ import {
   type ImportIssue,
   type ImportKind,
 } from '@rooms/shared/contracts';
-import { BOOKING_CSV_HEADER, STATS_CSV_HEADER } from '../stats/csv-headers.ts';
 
 export interface SheetRow<C extends string> {
   line: number;
@@ -50,10 +49,21 @@ export function headerKey(header: string): string {
     .toLowerCase();
 }
 
-// The two identifying columns can also be labelled "Room code" and "Room name".
-const reportColumns = [BOOKING_CSV_HEADER.en, STATS_CSV_HEADER.en].map((header) =>
-  header.map(headerKey).filter((key) => key !== 'resourcecode' && key !== 'resourcename'),
-);
+// The previously downloaded English import template used the report's display-name label.
+// Recognize that complete template only. In edited sheets "name" is the writable column.
+const legacyRoomTemplate = [
+  'Resource code',
+  'Resource name',
+  'name_en',
+  'campus',
+  'Location',
+  'department',
+  'floor',
+  'capacity',
+  'description',
+  'tags',
+  'template',
+].map(headerKey);
 
 /** Undoes the spreadsheet formula guard added on export ('=…). */
 function cellValue(raw: string | undefined): string {
@@ -95,20 +105,27 @@ export function readSheet<K extends ImportKind>(
   const columns: C[] = [];
   const ignored: string[] = [];
   const problems: ImportIssue[] = [];
-  const fields = header.cells.map((label) => {
-    const key = headerKey(label);
-    return { label, key, column: lookup.get(key) };
-  });
-  // Appending an editable column to a complete report doesn't change its display name.
-  // A partial sheet uses the template meaning only with an English-name or location column.
-  const keys = new Set(fields.map(({ key }) => key));
-  const skipDisplayName =
+  const keys = new Set(header.cells.map(headerKey));
+  // In Chinese booking exports 人数 is the attendance for one booking. Ordinary
+  // resource lists also use that header for capacity. Look for booking-specific
+  // columns or the session's date and time columns, even in a reordered export.
+  if (
     kind === 'rooms' &&
-    (!fields.some(({ column }) => column === 'nameEn' || column === 'building') ||
-      reportColumns.some((report) => report.every((key) => keys.has(key))));
-  fields.forEach(({ label, key, column }, i) => {
-    const displayName = key === 'resourcename' || key === 'roomname';
-    if (!column || (skipDisplayName && displayName)) {
+    (['预约编号', '申请人', '签到', '处理原因', '处理说明', '申请时间', '处理时间'].some((key) =>
+      keys.has(key),
+    ) ||
+      ['日期', '开始', '结束'].every((key) => keys.has(key)))
+  ) {
+    lookup.delete('人数');
+  }
+  const legacyTemplate =
+    kind === 'rooms' &&
+    header.cells.length === legacyRoomTemplate.length &&
+    legacyRoomTemplate.every((key) => keys.has(key));
+  header.cells.forEach((label, i) => {
+    const key = headerKey(label);
+    const column = lookup.get(legacyTemplate && key === 'resourcename' ? 'name' : key);
+    if (!column) {
       if (label) ignored.push(label);
     } else if (index.has(column)) {
       problems.push(issue('DUPLICATE_COLUMN', column));
