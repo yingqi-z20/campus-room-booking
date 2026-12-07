@@ -7,7 +7,11 @@ import type {
   RoomReviews,
   StatsOverview,
 } from '@rooms/shared/contracts';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import { EventEmitter } from 'node:events';
 import { access } from 'node:fs/promises';
+import type { IncomingMessage } from 'node:http';
+import { PassThrough } from 'node:stream';
 import sharp from 'sharp';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from '../src/db/client.ts';
@@ -128,7 +132,9 @@ describe('reviews', () => {
     ).bookingIds[0] as string;
 
     expect(errorCode(await review(alice, a, { score: 5 }))).toBe('REVIEW_NOT_ALLOWED');
-    await t.tdb.setClock('2026-12-10T03:00:00Z');
+    await t.ctx.db.query(
+      sql`update _test_clock set at = timestamptz '2026-12-10 03:00:00.123456+00'`,
+    );
     expect(errorCode(await review(bob, a, { score: 1 }))).toBe('NOT_FOUND');
     expect(errorCode(await review(alice, waiting, { score: 5 }))).toBe('REVIEW_NOT_ALLOWED');
     expect(errorCode(await review(alice, a, { score: 6 }))).toBe('VALIDATION_FAILED');
@@ -168,12 +174,20 @@ describe('reviews', () => {
       await bob.client.get(`${API}/rooms/${room}/reviews?limit=1`)
     ).json<RoomReviews>();
     expect(first.items).toHaveLength(1);
-    expect(first.nextCursor).not.toBeNull();
-    const second = (
-      await bob.client.get(`${API}/rooms/${room}/reviews?limit=1&cursor=${first.nextCursor}`)
-    ).json<RoomReviews>();
-    expect(second.items.map((r) => r.score)).toEqual([5]);
-    expect(second.nextCursor).toBeNull();
+    expect(JSON.parse(Buffer.from(first.nextCursor!, 'base64url').toString())).toEqual([
+      '2026-12-10T03:00:00.123456Z',
+      b,
+    ]);
+    const legacy = Buffer.from(JSON.stringify([first.items[0]!.createdAt, b])).toString(
+      'base64url',
+    );
+    for (const cursor of [first.nextCursor, legacy]) {
+      const second = (
+        await bob.client.get(`${API}/rooms/${room}/reviews?limit=1&cursor=${cursor}`)
+      ).json<RoomReviews>();
+      expect(second.items.map((r) => r.score)).toEqual([5]);
+      expect(second.nextCursor).toBeNull();
+    }
     expect(errorCode(await bob.client.get(`${API}/rooms/${room}/reviews?cursor=bogus`))).toBe(
       'BAD_REQUEST',
     );
@@ -397,8 +411,9 @@ describe('reviews', () => {
     expect((await upload(other, otherBooking, png)).statusCode).toBe(200);
   });
 
-  it('bounds multipart readers across all photo routes and releases failed reads', async () => {
+  it('bounds multipart readers per account and across photo routes and releases failed reads', async () => {
     const room = await w.room();
+    const editor = await signIn(t, { schoolAdmin: true });
     const author = await signIn(t);
     const booking = await used(author, room, '2026-12-08');
     await t.tdb.setClock('2026-12-08T03:00:00Z');
@@ -413,9 +428,9 @@ describe('reviews', () => {
     const reviewPhotos = `${API}/bookings/${booking}/review/photos`;
     const resume = Promise.withResolvers<void>();
     const read = photos.uploadedImage;
-    const reading = vi.spyOn(photos, 'uploadedImage').mockImplementation(async (req) => {
+    const reading = vi.spyOn(photos, 'uploadedImage').mockImplementation(async (req, reply) => {
       if (req.headers['x-test-slow-upload']) await resume.promise;
-      return read(req);
+      return read(req, reply);
     });
     const slow = [
       w.school.client.put(cover, bad.payload, headers),
@@ -423,13 +438,17 @@ describe('reviews', () => {
     ];
     try {
       await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(2));
-      expect((await w.school.client.put(cover, good.payload, good.headers)).statusCode).toBe(200);
+      const limited = await w.school.client.put(cover, good.payload, good.headers);
+      expect(limited.statusCode).toBe(429);
+      expect(errorCode(limited)).toBe('RATE_LIMITED');
+      expect(reading).toHaveBeenCalledTimes(2);
+      expect((await editor.client.put(cover, good.payload, good.headers)).statusCode).toBe(200);
       slow.push(
         author.client.post(reviewPhotos, bad.payload, headers),
-        w.school.client.post(gallery, bad.payload, headers),
+        author.client.post(reviewPhotos, bad.payload, headers),
       );
       await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(5));
-      expect(errorCode(await upload(author, booking, png))).toBe('BUSY');
+      expect(errorCode(await editor.client.put(cover, good.payload, good.headers))).toBe('BUSY');
       expect(reading).toHaveBeenCalledTimes(5);
     } finally {
       resume.resolve();
@@ -442,6 +461,84 @@ describe('reviews', () => {
     expect(await t.ctx.db.one(sql`select count from rate_limits where key = ${key}`)).toEqual({
       count: 1,
     });
+  });
+
+  it('disconnects an unfinished multipart reader before returning an invalid media error', async () => {
+    const raw = new PassThrough();
+    const parser = new PassThrough();
+    raw.pipe(parser);
+    const part = new PassThrough();
+    const request = {
+      raw,
+      isMultipart: () => true,
+      files: async function* () {
+        yield { mimetype: 'text/plain', file: part };
+      },
+    };
+    const reply = { raw: new EventEmitter(), header: vi.fn() };
+    const unpiped = vi.fn();
+    parser.on('unpipe', unpiped);
+    try {
+      await expect(
+        photos.uploadedImage(
+          request as unknown as FastifyRequest,
+          reply as unknown as FastifyReply,
+        ),
+      ).rejects.toMatchObject({ code: 'INVALID_IMAGE' });
+      expect(unpiped).toHaveBeenCalledOnce();
+      expect(raw.isPaused()).toBe(true);
+      expect(reply.header).toHaveBeenCalledWith('connection', 'close');
+      expect(raw.destroyed).toBe(false);
+      reply.raw.emit('finish');
+      expect(raw.destroyed).toBe(true);
+    } finally {
+      raw.destroy();
+      parser.destroy();
+      part.destroy();
+    }
+  });
+
+  it('stops reading an expired photo upload before charging quota and allows a retry', async () => {
+    const author = await signIn(t);
+    const booking = await used(author, await w.room(), '2026-12-08');
+    await t.tdb.setClock('2026-12-08T03:00:00Z');
+    const data = Buffer.from('photo body');
+    const form = multipart('image/png', data);
+    const body = new PassThrough();
+    const started = Promise.withResolvers<IncomingMessage>();
+    const read = photos.uploadedImage;
+    const reader = vi.spyOn(photos, 'uploadedImage').mockImplementationOnce((req, reply) => {
+      req.raw.once('data', () => started.resolve(req.raw));
+      return read(req, reply);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const response = author.client.post(
+        `${API}/bookings/${booking}/review/photos`,
+        body,
+        form.headers,
+      );
+      body.write(form.payload.subarray(0, form.payload.indexOf(data) + 1));
+      const raw = await started.promise;
+      await vi.advanceTimersByTimeAsync(90_000);
+      body.write(data.subarray(1));
+      await vi.advanceTimersByTimeAsync(30_000);
+      const res = await response;
+      expect(res.statusCode).toBe(408);
+      expect(errorCode(res)).toBe('PHOTO_UPLOAD_TIMEOUT');
+      expect(res.headers.connection).toBe('close');
+      expect(raw.destroyed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      reader.mockRestore();
+      body.destroy();
+    }
+    expect(
+      await t.ctx.db.one(
+        sql`select count from rate_limits where key = ${`review-photo:${author.userId}`}`,
+      ),
+    ).toBeUndefined();
+    await stage(author, booking);
   });
 
   it('reserves the last daily photo upload across bookings before decoding', async () => {

@@ -32,6 +32,11 @@ const MAX_RESPONSE_BYTES = 256 * 1024;
 
 const numericArgs = new Set(['attendees', 'duration', 'minRating', 'days', 'item', 'page']);
 const booleanArgs = new Set(['highestRated', 'unread', 'older']);
+const textListArgs: Record<string, readonly string[]> = {
+  find_rooms: ['tags', 'keywords'],
+  get_room_info: ['resources', 'sections', 'tags'],
+  get_my_bookings: ['status'],
+};
 const optionalTextArgs = new Set([
   'campus',
   'building',
@@ -51,7 +56,7 @@ function modelNumber(value: unknown): unknown {
   return Number(value);
 }
 
-/** Tolerate quoted scalars and placeholders only at the provider boundary. */
+/** Tolerate quoted scalars, singleton text lists and placeholders at the provider boundary. */
 function normalizeToolArgs(name: string, args: unknown): unknown {
   if (typeof args !== 'object' || args === null || Array.isArray(args)) return args;
   const fields = { ...(args as Record<string, unknown>) };
@@ -63,6 +68,7 @@ function normalizeToolArgs(name: string, args: unknown): unknown {
     } else if (booleanArgs.has(key) && (trimmed === 'true' || trimmed === 'false'))
       fields[key] = trimmed === 'true';
     else if (numericArgs.has(key)) fields[key] = modelNumber(value);
+    else if (trimmed && textListArgs[name]?.includes(key)) fields[key] = [trimmed];
     else if (name === 'show_options' && key === 'options' && Array.isArray(value)) {
       fields[key] = value.map(modelNumber);
     }

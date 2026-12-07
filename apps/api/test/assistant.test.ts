@@ -1189,6 +1189,52 @@ describe('looking up resource information and personal records', () => {
     expect(direct.statusCode).toBe(400);
   });
 
+  it('accepts a single text list item from the model and still validates each item', async () => {
+    const user = await signIn(t);
+    const tag = await w.school.client.post(`${API}/admin/catalog/tags`, {
+      code: 'single-tag',
+      name: '单个配套',
+    });
+    const room = await w.room({ code: 'SINGLE-A', tagIds: [tag.json<{ id: string }>().id] });
+    const lookup = await info(user.client, 'get_room_info', {
+      resources: ' SINGLE-A ',
+      sections: 'details',
+      tags: 'single-tag',
+    });
+    expect(lookup).toMatchObject({
+      query: { resources: ['SINGLE-A'], sections: ['details'], tags: ['single-tag'] },
+      facts: { items: [{ id: room }] },
+    });
+    const bookings = await info(user.client, 'get_my_bookings', { status: 'approved' });
+    expect(bookings.query).toEqual({ topic: 'bookings', status: ['approved'] });
+    fake.replies.push(
+      toolCall({
+        day: '2026-12-05',
+        resource: null,
+        tags: 'single-tag',
+        keywords: 'quiet, bright',
+      }),
+    );
+    const search = await user.client.post(`${API}/assistant`, { message: '查询可约时段' });
+    expect(search.json()).toMatchObject({
+      kind: 'results',
+      query: { tags: [{ code: 'single-tag' }], keywords: ['quiet, bright'] },
+    });
+    for (const invalid of [
+      toolCall({ resources: 'SINGLE-A', sections: 'unknown' }, 'get_room_info'),
+      toolCall({ status: 'pending,approved' }, 'get_my_bookings'),
+    ]) {
+      fake.replies.push(invalid);
+      const reply = await user.client.post(`${API}/assistant`, { message: '请查看' });
+      expect(reply.json()).toEqual({ kind: 'clarify', message: null });
+    }
+    const direct = await user.client.post(`${API}/assistant`, {
+      message: '查看资源',
+      roomInfo: { resources: 'SINGLE-A' },
+    });
+    expect(direct.statusCode).toBe(400);
+  });
+
   it('reports more matches for ambiguous names and filter-only lookups', async () => {
     const user = await signIn(t);
     const term = '同名研修室';
@@ -1321,6 +1367,29 @@ describe('looking up resource information and personal records', () => {
     history.push({ role: 'assistant', content: '符合条件的预约只到第 1 页。' });
     const detail = await info(user.client, 'get_my_bookings', { item: 1 }, history);
     expect(detail.facts).toMatchObject({ items: [{ id: first.facts.items[0]!.id }] });
+  });
+
+  it('keeps the previous booking references when approval empties a pending list', async () => {
+    const user = await signIn(t);
+    const roomId = await w.room();
+    const { bookingIds } = await book(user.client, [
+      { roomId, day: '2026-12-08', start: 480, end: 570 },
+    ]);
+    const first = await info(user.client, 'get_my_bookings', { status: ['pending'] });
+    expect(first.facts).toMatchObject({ items: [{ id: bookingIds[0], status: 'pending' }] });
+    const history = [personalTurn(first)];
+    await decide(w.school.client, 'approve', bookingIds);
+
+    fake.replies.push(toolCall({ page: 2 }, 'get_my_bookings'));
+    const beyond = await user.client.post(`${API}/assistant`, { message: '下一页', history });
+    expect(beyond.json()).toEqual({
+      kind: 'clarify',
+      message: null,
+      detail: { reason: 'noMatchingBookings' },
+    });
+    history.push({ role: 'assistant', content: '目前没有符合条件的预约。' });
+    const detail = await info(user.client, 'get_my_bookings', { item: 1 }, history);
+    expect(detail.facts).toMatchObject({ items: [{ id: bookingIds[0], status: 'approved' }] });
   });
 
   it('explains exhausted notification pages and ordinals outside the most recent list', async () => {

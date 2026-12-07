@@ -8,7 +8,7 @@ import {
 } from '@rooms/shared/contracts';
 import type { z } from 'zod';
 import { sql, type Queryable } from '../../db/client.ts';
-import { decodeCursor, encodeCursor } from '../../lib/cursor.ts';
+import { beforeCursor, cursorTimestamp, encodeCursor } from '../../lib/cursor.ts';
 import { AppError } from '../../lib/errors.ts';
 
 interface Row {
@@ -27,25 +27,14 @@ export async function listNotifications(
   query: z.output<typeof NotificationQuery>,
   personal?: { id?: string },
 ): Promise<NotificationList> {
-  const after = decodeCursor(query.cursor);
-  let before = sql``;
-  if (after) {
-    // Saved conversations may carry a millisecond cursor from before precise keys were issued.
-    const at = /\.\d{3}Z$/.test(after.at)
-      ? sql`coalesce((select n.created_at from notifications n
-                     where n.id = ${after.id} and n.user_id = ${userId}
-                       and date_trunc('milliseconds', n.created_at) = ${after.at}::timestamptz),
-                    ${after.at}::timestamptz)`
-      : sql`${after.at}::timestamptz`;
-    before = sql`and (created_at, id) < (${at}, ${after.id})`;
-  }
+  const source = sql`from notifications where user_id = ${userId}`;
+  const before = beforeCursor(query.cursor, sql`created_at`, sql`id`, source);
   const scope = personal ? sql`and type <> 'approval_requested'` : sql``;
   const [rows, unread] = await Promise.all([
     q.query<Row>(sql`
       select id, type, payload, read_at, created_at,
-             to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at
-      from notifications
-      where user_id = ${userId} ${scope}
+             ${cursorTimestamp(sql`created_at`)} as cursor_at
+      ${source} ${scope}
         ${personal?.id ? sql`and id = ${personal.id}` : sql``}
         ${query.unread ? sql`and read_at is null` : sql``}
         ${before}

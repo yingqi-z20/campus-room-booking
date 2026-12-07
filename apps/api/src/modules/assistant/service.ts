@@ -739,6 +739,7 @@ export async function advise(
             `Dates and times are local to ${ctx.config.campusTz}. Today is ${today}.`,
             'Report ratings to one decimal with the review count. A null average means there are no public reviews. Ask which resource when alternatives are listed.',
             'When hasMore is true, explain that the displayed resources are only the first matches and the directory has the rest.',
+            'Calendar openingHours merge adjacent timetable slots. Use the site card for individual slot boundaries. If omittedOpeningRanges or omittedBookingRanges is positive, the day is only partially shown: refer to the full calendar card and do not infer availability from missing intervals.',
             'If location is present, ask for its catalog name or code or offer its candidate locations with their campuses. The room search awaits that choice.',
             'If broaderName is present, offer the optional search for bookings whose resource name contains that text.',
             'Use allTime for attendance totals. This summary receives at most six recent records of each kind. When moreStrikes or moreRestrictions is true, identify that limit as the scope of your summary. The card displays the counts in cardCounts.',

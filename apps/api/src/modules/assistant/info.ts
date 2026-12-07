@@ -1,4 +1,4 @@
-import { clock, zonedClock } from '@rooms/shared';
+import { clock, formatSpan, zonedClock, type Span } from '@rooms/shared';
 import {
   AssistantAttendance,
   AssistantBooking,
@@ -340,11 +340,13 @@ export async function lookupInfo(
           resourceNameContains: query.resourceNameContains,
         },
       );
-      if (page > 1 && total > 0 && !items.length) {
+      if (page > 1 && !items.length && (total > 0 || prev?.shown.length)) {
         return {
           kind: 'clarify',
           message: null,
-          detail: { reason: 'endOfBookings', lastPage: Math.ceil(total / LIMIT) },
+          detail: total
+            ? { reason: 'endOfBookings', lastPage: Math.ceil(total / LIMIT) }
+            : { reason: 'noMatchingBookings' },
         };
       }
       return {
@@ -373,6 +375,30 @@ export async function lookupInfo(
   }
 }
 
+// Share each budget across the requested room-days, including broad six-room weekly comparisons.
+const MODEL_CALENDAR_RANGES_PER_KIND = 84;
+
+function calendarDayForModel(
+  { day, slots, bookings }: NonNullable<AssistantInfoRoom['calendar']>[number],
+  limit: number,
+) {
+  const openingRanges: Span[] = [];
+  for (const { start, end } of slots) {
+    const last = openingRanges.at(-1);
+    if (last?.end === start) last.end = end;
+    else openingRanges.push({ start, end });
+  }
+  // lookupRooms has already merged overlapping or adjacent bookings of the same status.
+  return {
+    day,
+    slotCount: slots.length,
+    openingHours: openingRanges.slice(0, limit).map(formatSpan),
+    bookings: bookings.slice(0, limit).map((b) => `${formatSpan(b)} ${b.status}`),
+    omittedOpeningRanges: Math.max(0, openingRanges.length - limit),
+    omittedBookingRanges: Math.max(0, bookings.length - limit),
+  };
+}
+
 /** Fields sent to the provider. The browser receives the separately typed facts above. */
 export function infoForModel(
   facts: AssistantFacts,
@@ -386,7 +412,9 @@ export function infoForModel(
     return `${day} ${clock(minute)}`;
   };
   switch (facts.topic) {
-    case 'rooms':
+    case 'rooms': {
+      const days = facts.items.reduce((n, room) => n + (room.calendar?.length ?? 0), 0);
+      const rangeLimit = Math.floor(MODEL_CALENDAR_RANGES_PER_KIND / Math.max(days, 1));
       return {
         topic: facts.topic,
         sections: facts.sections,
@@ -434,19 +462,12 @@ export function infoForModel(
               excerpt: body.slice(0, 200),
             })),
           },
-          calendar: r.calendar?.map(({ day, slots, bookings }) => ({
-            day,
-            slots: slots.map(({ start, end }) => ({ start: clock(start), end: clock(end) })),
-            bookings: bookings.map(({ start, end, status }) => ({
-              start: clock(start),
-              end: clock(end),
-              status,
-            })),
-          })),
+          calendar: r.calendar?.map((d) => calendarDayForModel(d, rangeLimit)),
           contactCount: r.contacts?.length,
           photoCount: r.photos?.length,
         })),
       };
+    }
     case 'bookings':
       return {
         topic: facts.topic,

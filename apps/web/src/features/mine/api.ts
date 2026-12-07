@@ -2,7 +2,7 @@ import {
   PHOTO_UPLOAD_FIELD,
   ReviewPhotoIds,
   type AttendanceRecord,
-  type BookingOut,
+  BookingOut,
   type BookingPage,
   type BookingStatus,
   type ItemResults,
@@ -95,6 +95,17 @@ export function useCheckIn(success: string) {
   });
 }
 
+export function conflictingReview(err: unknown) {
+  if (!isApiError(err, 'CONFLICT')) return null;
+  const current = BookingOut.shape.review.unwrap().safeParse(err.data);
+  return current.success ? current.data : null;
+}
+
+const ambiguousWrite = (err: unknown) => !isApiError(err) || err.status === 0 || err.status >= 500;
+
+const samePhotoIds = (ids: string[] | undefined, current: string[]) =>
+  ids?.length === current.length && ids.every((id, i) => id === current[i]);
+
 export function useSaveReview(booking: BookingOut, success: string) {
   const refresh = useRefresh();
   const staged = useRef(new WeakMap<File, string>());
@@ -111,37 +122,52 @@ export function useSaveReview(booking: BookingOut, success: string) {
       const path = `/bookings/${booking.id}/review`;
       const submit = async (photoIds?: string[]) => {
         const previous = uncertain.current;
+        let initial = baseline.current;
         let expectedPhotoIds = review.expectedPhotoIds;
-        if (previous && (!baseline.current || (photoIds && previous.photoIds))) {
+        if (!initial) {
+          const submitted = { ...review, photoIds, createOnly: true };
+          try {
+            return await api.put<BookingOut>(path, submitted);
+          } catch (err) {
+            uncertain.current = ambiguousWrite(err) ? submitted : null;
+            const current = conflictingReview(err);
+            if (!current) throw err;
+            initial = baseline.current = current;
+            const currentIds = current.photos.map((p) => p.id);
+            // Only a match with the interrupted PUT lets us continue without confirmation.
+            if (
+              !previous ||
+              previous.score !== current.score ||
+              (previous.body ?? '') !== current.body ||
+              !samePhotoIds(previous.photoIds ?? [], currentIds)
+            )
+              throw err;
+            expectedPhotoIds = currentIds;
+          }
+        } else if (photoIds && previous?.photoIds) {
           const { review: current } = await api.get<BookingOut>(`/bookings/${booking.id}`);
           if (current) {
-            if (!baseline.current && previous.score !== undefined) {
-              // The attempted creation now exists. Subsequent changes can use PATCH.
-              baseline.current = { score: previous.score, body: previous.body };
-            }
             const currentIds = current.photos.map((p) => p.id);
-            const unchanged = (ids: string[] | undefined) =>
-              ids?.length === currentIds.length && ids.every((id, i) => id === currentIds[i]);
-            if (unchanged(previous.photoIds) || unchanged(previous.expectedPhotoIds)) {
+            if (
+              samePhotoIds(previous.photoIds, currentIds) ||
+              samePhotoIds(previous.expectedPhotoIds, currentIds)
+            ) {
               expectedPhotoIds = currentIds;
             }
           }
         }
-        const initial = baseline.current;
-        const submitted = { ...review, expectedPhotoIds, photoIds };
         const patch: ReviewPatch = {
-          ...submitted,
-          score: review.score === initial?.score ? undefined : review.score,
-          body: review.body === initial?.body ? undefined : review.body,
+          expectedPhotoIds,
+          photoIds,
+          score: review.score === initial.score ? undefined : review.score,
+          body: review.body === initial.body ? undefined : review.body,
         };
         try {
-          return initial
-            ? await api.patch<BookingOut>(path, patch)
-            : await api.put<BookingOut>(path, submitted);
+          return await api.patch<BookingOut>(path, patch);
         } catch (err) {
           // A disconnected request, unreadable response or gateway failure can hide a commit.
-          const ambiguous = !isApiError(err) || err.status === 0 || err.status >= 500;
-          if (ambiguous && initial) {
+          const ambiguous = ambiguousWrite(err);
+          if (ambiguous) {
             // Resend each attempted field with the editor's latest value, even when the
             // previous write is still in flight. Keep the baseline for untouched fields.
             baseline.current = {
@@ -149,7 +175,7 @@ export function useSaveReview(booking: BookingOut, success: string) {
               body: patch.body === undefined ? initial.body : undefined,
             };
           }
-          uncertain.current = ambiguous ? (initial ? patch : submitted) : null;
+          uncertain.current = ambiguous ? patch : null;
           throw err;
         }
       };

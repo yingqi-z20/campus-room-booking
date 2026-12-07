@@ -16,7 +16,7 @@ import { Modal } from '../../ui/dialog.tsx';
 import { Field, Textarea } from '../../ui/field.tsx';
 import { ReviewPhotos } from '../../ui/review-photos.tsx';
 import { StarInput } from '../../ui/stars.tsx';
-import { useDeleteReview, useSaveReview } from './api.ts';
+import { conflictingReview, useDeleteReview, useSaveReview } from './api.ts';
 
 interface SelectedPhoto {
   source: string | File;
@@ -38,7 +38,7 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
   const [published, setPublished] = useState(booking.review?.photos ?? []);
   const [selection, setSelection] = useState<SelectedPhoto[] | null>(null);
   const photos = selection ?? published.map(selectPublished);
-  const [photoError, setPhotoError] = useState('');
+  const [editorError, setEditorError] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const previews = useRef(new Set<string>());
   const removedUploads = useRef(new Set<string>());
@@ -54,11 +54,12 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
   const canSave = score > 0 && photos.length <= MAX_REVIEW_PHOTOS && !busy;
   const onSaveError = (err: unknown) => {
     if (isApiError(err, 'INVALID_REFERENCE')) {
-      setPhotoError(t('mine.review.expiredPhotos'));
+      setEditorError(t('mine.review.expiredPhotos'));
       return;
     }
     if (!isApiError(err, 'CONFLICT')) return;
-    const current = PublishedPhotos.safeParse(err.data);
+    const existing = conflictingReview(err);
+    const current = PublishedPhotos.safeParse(existing?.photos ?? err.data);
     if (!current.success) return;
     // Keep the server's order and our own removals. New local files may already have
     // been published if a previous save succeeded but its response was lost.
@@ -71,12 +72,16 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
         typeof source !== 'string' && !current.data.some((p) => p.id === stagedId(source)),
     );
     setPublished(current.data);
-    setSelection([...kept.map(selectPublished), ...local]);
-    setPhotoError(t('mine.review.photosChanged', { max: MAX_REVIEW_PHOTOS }));
+    if (selection) setSelection([...kept.map(selectPublished), ...local]);
+    setEditorError(
+      existing
+        ? t('mine.review.alreadyPublished', { score: existing.score, body: existing.body })
+        : t('mine.review.photosChanged', { max: MAX_REVIEW_PHOTOS }),
+    );
   };
   const submit = () => {
     if (!canSave) return;
-    setPhotoError('');
+    setEditorError('');
     save.mutate(
       {
         review: {
@@ -92,11 +97,11 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
   const addPhotos = (files: File[]) => {
     if (!files.length) return;
     if (files.length + photos.length > MAX_REVIEW_PHOTOS) {
-      setPhotoError(t('mine.review.tooManyPhotos', { max: MAX_REVIEW_PHOTOS }));
+      setEditorError(t('mine.review.tooManyPhotos', { max: MAX_REVIEW_PHOTOS }));
       return;
     }
     if (files.some((f) => !PhotoMediaType.safeParse(f.type).success)) {
-      setPhotoError(tr('errors.INVALID_IMAGE'));
+      setEditorError(tr('errors.INVALID_IMAGE'));
       return;
     }
     const added = files.map((source) => {
@@ -104,7 +109,7 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
       previews.current.add(thumb);
       return { source, thumb, large: thumb };
     });
-    setPhotoError('');
+    setEditorError('');
     save.reset();
     setSelection([...photos, ...added]);
   };
@@ -115,7 +120,7 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
     }
     if (previews.current.delete(photo.thumb)) URL.revokeObjectURL(photo.thumb);
     const remaining = photos.filter((p) => p.thumb !== photo.thumb);
-    if (remaining.length <= MAX_REVIEW_PHOTOS) setPhotoError('');
+    if (remaining.length <= MAX_REVIEW_PHOTOS) setEditorError('');
     save.reset();
     setSelection(remaining);
   };
@@ -209,9 +214,9 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
               }}
             />
           </div>
-          {photoError || save.isError ? (
-            <p role="alert" className="text-sm text-danger">
-              {photoError || errorMessage(save.error)}
+          {editorError || save.isError ? (
+            <p role="alert" className="text-sm whitespace-pre-wrap wrap-anywhere text-danger">
+              {editorError || errorMessage(save.error)}
             </p>
           ) : null}
         </fieldset>

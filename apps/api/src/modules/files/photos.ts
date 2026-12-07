@@ -1,5 +1,5 @@
 import { PhotoMediaType, type Photo } from '@rooms/shared/contracts';
-import type { FastifyRequest } from 'fastify';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { AppContext } from '../../context.ts';
 import { sql, type Queryable, type Tx } from '../../db/client.ts';
 import type { Actor } from '../../http/request.ts';
@@ -11,8 +11,11 @@ import { processPhoto, removeImage, storeImage } from './images.ts';
 
 type PhotoKind = 'room_photo' | 'review_photo';
 const MAX_BUFFERED_PHOTO_UPLOADS = 4;
+const MAX_PHOTO_UPLOADS_PER_USER = 2;
 const MAX_CONCURRENT_PHOTO_CONVERSIONS = 2;
-let bufferedUploads = 0;
+const PHOTO_READ_TIMEOUT_MS = 120_000;
+// One entry per reservation, including concurrent uploads by the same user.
+const uploadOwners: string[] = [];
 let processingPhotos = 0;
 
 export const photoUrls = (id: string): Photo => ({
@@ -21,8 +24,7 @@ export const photoUrls = (id: string): Photo => ({
   large: `api/v1/files/${id}/large.webp`,
 });
 
-export async function uploadedImage(req: FastifyRequest): Promise<Buffer> {
-  if (!req.isMultipart()) throw new AppError('UNSUPPORTED_MEDIA_TYPE');
+async function readImageParts(req: FastifyRequest): Promise<Buffer> {
   let image: Buffer | undefined;
   // Consume the whole form so the configured one-file and field limits also apply after the photo.
   for await (const part of req.files()) {
@@ -34,6 +36,29 @@ export async function uploadedImage(req: FastifyRequest): Promise<Buffer> {
   }
   if (!image) throw new AppError('BAD_REQUEST');
   return image;
+}
+
+export async function uploadedImage(req: FastifyRequest, reply: FastifyReply): Promise<Buffer> {
+  if (!req.isMultipart()) throw new AppError('UNSUPPORTED_MEDIA_TYPE');
+  if (req.raw.destroyed) throw new AppError('BAD_REQUEST');
+  const deadline = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    deadline.reject(new AppError('PHOTO_UPLOAD_TIMEOUT'));
+  }, PHOTO_READ_TIMEOUT_MS).unref();
+  try {
+    return await Promise.race([readImageParts(req), deadline.promise]);
+  } catch (error) {
+    if (!req.raw.readableEnded && !req.raw.destroyed) {
+      // Stop parsing before releasing the reader's reservation. Flush the error before closing.
+      req.raw.unpipe();
+      req.raw.pause();
+      reply.header('connection', 'close');
+      reply.raw.once('finish', () => req.raw.destroy());
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function assertConversionCapacity() {
@@ -52,17 +77,21 @@ async function convertUpload(upload: Buffer, reserveQuota?: () => Promise<void>)
 }
 
 async function processUpload(
+  userId: string,
   readUpload: () => Promise<Buffer>,
   reserveQuota?: () => Promise<void>,
 ) {
   assertConversionCapacity();
-  if (bufferedUploads >= MAX_BUFFERED_PHOTO_UPLOADS) throw new AppError('BUSY');
-  bufferedUploads++;
+  if (uploadOwners.length >= MAX_BUFFERED_PHOTO_UPLOADS) throw new AppError('BUSY');
+  if (uploadOwners.filter((owner) => owner === userId).length >= MAX_PHOTO_UPLOADS_PER_USER) {
+    throw new AppError('RATE_LIMITED');
+  }
+  uploadOwners.push(userId);
   try {
     // Keep the reservation until decoding is done. Each body has its own multipart size limit.
     return await convertUpload(await readUpload(), reserveQuota);
   } finally {
-    bufferedUploads--;
+    uploadOwners.splice(uploadOwners.indexOf(userId), 1);
   }
 }
 
@@ -77,7 +106,7 @@ export async function storePhotoUpload(
     link: (tx: Tx, fileId: string) => Promise<void>;
   },
 ): Promise<string> {
-  const image = await processUpload(readUpload, options.reserveQuota);
+  const image = await processUpload(actor.userId, readUpload, options.reserveQuota);
   const id = uuidv7();
   const dir = ctx.config.uploads.dir;
   try {

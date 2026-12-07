@@ -252,6 +252,58 @@ test('a photo-only edit preserves the score and text saved in another tab', asyn
   await expect(editor).toHaveCount(0);
 });
 
+test('keeps a draft when another tab creates the review before a retry', async ({
+  page,
+  signIn,
+}) => {
+  await signIn('demo.student1');
+  const past = 'me/bookings?when=past';
+  await page.goto(past);
+  const openEditor = (tab: Page) =>
+    tab.getByRole('button', { name: '评价', exact: true }).first().click();
+  await openEditor(page);
+  const editor = editorOf(page);
+  const draft = '第一份评价草稿';
+  const published = '另一标签页已发表的评价';
+  const rating = editor.getByRole('radio', { name: '3 星' });
+  await rating.press('Space');
+  await editor.getByRole('textbox').fill(draft);
+  await page.route('**/bookings/*/review', (route) => route.abort('connectionreset'), { times: 1 });
+  await editor.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(editor.getByRole('alert')).toBeVisible();
+
+  const other = await page.context().newPage();
+  await other.goto(past);
+  await openEditor(other);
+  await editorOf(other).getByRole('radio', { name: '5 星' }).press('Space');
+  await editorOf(other).getByRole('textbox').fill(published);
+  await editorOf(other)
+    .locator('input[type=file]')
+    .setInputFiles((await reviewFiles(other))[0]!);
+  const otherReview = ((await (await saveReview(other)).json()) as BookingOut).review!;
+  await other.close();
+
+  expect((await saveReview(page)).status()).toBe(409);
+  await expect(editor.getByRole('alert')).toContainText(published);
+  await expect(editor.getByRole('textbox')).toHaveValue(draft);
+  await expect(rating).toBeChecked();
+  await expect(editor.getByRole('button', { name: /查看大图/ })).toHaveCount(1);
+  const updated = await saveReview(page);
+  expect(updated.request().method()).toBe('PATCH');
+  expect(((await updated.json()) as BookingOut).review).toMatchObject({
+    score: 3,
+    body: draft,
+    photos: otherReview.photos,
+  });
+  await page
+    .getByRole('listitem')
+    .filter({ hasText: draft })
+    .getByRole('button', { name: '修改评价' })
+    .click();
+  await editor.getByRole('button', { name: '删除评价' }).click();
+  await expect(editor).toHaveCount(0);
+});
+
 test('retries a committed review after its response is lost', async ({ page, signIn, db }) => {
   await signIn('demo.student1');
   await page.goto('me/bookings?when=past');
@@ -263,11 +315,6 @@ test('retries a committed review after its response is lost', async ({ page, sig
   const otherBody = '白板书写流畅，投影也清晰';
   await stars(3).press('Space');
   await text.fill(original);
-  const booking = (await (await saveReview(page)).json()) as BookingOut;
-  const edit = page
-    .getByRole('listitem')
-    .filter({ hasText: original })
-    .getByRole('button', { name: '修改评价' });
   const interruptSave = async (committed: boolean) => {
     await page.route(
       '**/bookings/*/review',
@@ -281,6 +328,19 @@ test('retries a committed review after its response is lost', async ({ page, sig
     await expect(editor.getByRole('alert')).toBeVisible();
   };
 
+  await interruptSave(true);
+  // A retry recognizes the committed creation and applies the latest draft.
+  await text.fill(original + '。');
+  const [retry] = await Promise.all([
+    page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith('/review')),
+    editor.getByRole('button', { name: '保存', exact: true }).click(),
+  ]);
+  const booking = (await retry.json()) as BookingOut;
+  expect(booking.review?.body).toBe(original + '。');
+  const edit = page
+    .getByRole('listitem')
+    .filter({ hasText: original })
+    .getByRole('button', { name: '修改评价' });
   await edit.click();
   await stars(5).press('Space');
   await editor.locator('input[type=file]').setInputFiles((await reviewFiles(page))[0]!);

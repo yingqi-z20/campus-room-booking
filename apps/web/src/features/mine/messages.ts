@@ -72,6 +72,8 @@ export const mine = defineMessages(
       photoHint: '最多 {max} 张，支持 JPEG、PNG 和 WebP。',
       tooManyPhotos: '每条评价最多添加 {max} 张图片，请重新选择。',
       photosChanged: '配图已在其他页面更改。请核对当前图片，最多保留 {max} 张，再次保存。',
+      alreadyPublished:
+        '这场预约已有评价（{score} 星）。请核对草稿，再次保存会更新这条评价。\n{body}',
       expiredPhotos: '部分暂存图片已失效。请再次保存，系统会重新上传这些图片。',
       saved: '评价已保存',
       remove: '删除评价',
@@ -161,6 +163,8 @@ export const mine = defineMessages(
       tooManyPhotos: 'Choose up to {max} photos per review.',
       photosChanged:
         'The photos were changed in another tab. Check the current selection, keep up to {max} photos and save again.',
+      alreadyPublished:
+        'This booking already has a published review ({score}/5). Check your draft and save again to update it.\n{body}',
       expiredPhotos: 'Some photo uploads have expired. Save again to upload those photos.',
       saved: 'Review saved',
       remove: 'Delete review',

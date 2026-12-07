@@ -32,7 +32,11 @@ const ReviewFields = z.object({
   /** When replacing photos, detect edits since the client saw this ordered list. */
   expectedPhotoIds: ReviewPhotoIds.optional(),
 });
-export const ReviewInput = ReviewFields.extend({ body: ReviewFields.shape.body.default('') });
+export const ReviewInput = ReviewFields.extend({
+  body: ReviewFields.shape.body.default(''),
+  /** Return the existing review as a conflict when another request already created it. */
+  createOnly: z.boolean().optional(),
+});
 export type ReviewInput = z.input<typeof ReviewInput>;
 
 /** Change only the supplied fields of an existing review. */

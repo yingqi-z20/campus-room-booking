@@ -127,6 +127,7 @@ export const AssistantClarifyReply = z.object({
   detail: z
     .discriminatedUnion('reason', [
       z.object({ reason: z.literal('endOfBookings'), lastPage: z.number().int().positive() }),
+      z.object({ reason: z.literal('noMatchingBookings') }),
       z.object({ reason: z.literal('endOfNotifications') }),
       z.object({ reason: z.literal('itemOutOfRange'), count: z.number().int().min(0).max(6) }),
     ])

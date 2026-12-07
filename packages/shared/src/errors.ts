@@ -74,6 +74,7 @@ export const ERROR_STATUS = {
 
   // Files
   INVALID_IMAGE: 400,
+  PHOTO_UPLOAD_TIMEOUT: 408,
   REVIEW_PHOTO_UPLOAD_LIMIT: 429,
   /** The room already has the most gallery photos it may have. */
   GALLERY_FULL: 409,

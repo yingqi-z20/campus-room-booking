@@ -41,7 +41,8 @@ export function reviewRoutes(ctx: AppContext): FastifyPluginAsyncZod {
     app.post(
       '/bookings/:id/review/photos',
       { config: photoUpload, schema: { params: IdParams, response: { 200: CreatedId } } },
-      async (req) => stageReviewPhoto(ctx, actorOf(req), req.params.id, () => uploadedImage(req)),
+      async (req, reply) =>
+        stageReviewPhoto(ctx, actorOf(req), req.params.id, () => uploadedImage(req, reply)),
     );
     app.put(
       '/bookings/:id/review',

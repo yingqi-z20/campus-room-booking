@@ -70,6 +70,7 @@ function clarifyMessage(t: ReturnType<typeof useI18n>['t'], reply: AssistantClar
   if (reply.detail?.reason === 'endOfBookings') {
     return t('assistant.endOfBookings', { page: reply.detail.lastPage });
   }
+  if (reply.detail?.reason === 'noMatchingBookings') return t('assistant.noMatchingBookings');
   if (reply.detail?.reason === 'endOfNotifications') return t('assistant.endOfNotifications');
   if (reply.detail?.reason === 'itemOutOfRange') {
     const { count } = reply.detail;

@@ -13,7 +13,7 @@ import type { z } from 'zod';
 import type { AppContext } from '../../context.ts';
 import { sql, type Queryable } from '../../db/client.ts';
 import type { Actor } from '../../http/request.ts';
-import { decodeCursor, encodeCursor } from '../../lib/cursor.ts';
+import { beforeCursor, cursorTimestamp, encodeCursor } from '../../lib/cursor.ts';
 import { AppError } from '../../lib/errors.ts';
 import { assertRoomAccess, recheckRoomAccess, roomPredicate } from '../access/access.ts';
 import { audit } from '../audit/audit.ts';
@@ -94,10 +94,16 @@ export async function saveReview(
             returning false as created, score`
         : sql`insert into reviews (booking_id, user_id, room_id, score, body)
             values (${bookingId}, ${actor.userId}, ${b.room_id}, ${input.score}, ${input.body})
-            on conflict (booking_id) do update set score = excluded.score, body = excluded.body
+            on conflict (booking_id) ${input.createOnly ? sql`do nothing` : sql`do update set score = excluded.score, body = excluded.body`}
             returning (xmax = 0) as created, score`;
     const saved = await tx.one<{ created: boolean; score: number }>(write);
-    if (!saved) throw new AppError('NOT_FOUND');
+    if (!saved) {
+      if (input.method === 'PUT') {
+        const { review } = await getBooking(tx, actor.userId, bookingId);
+        throw new AppError('CONFLICT', { data: review });
+      }
+      throw new AppError('NOT_FOUND');
+    }
     const photoChange =
       input.photoIds === undefined
         ? undefined
@@ -152,24 +158,24 @@ export async function roomReviews(
 ): Promise<RoomReviews> {
   const room = await q.one<{ id: string }>(sql`select id from rooms where id = ${roomId}`);
   if (!room) throw new AppError('NOT_FOUND');
-  const after = decodeCursor(query.cursor);
+  const source = sql`from reviews v where v.room_id = ${roomId} and ${visibleReview('v')}`;
+  const before = beforeCursor(query.cursor, sql`v.created_at`, sql`v.booking_id`, source);
   const [rows, stats] = await Promise.all([
     q.query<{
       booking_id: string;
       score: number;
       body: string;
       created_at: Date;
+      cursor_at: string;
       mine: boolean;
       photo_ids: string[];
     }>(sql`
-      select v.booking_id, v.score, v.body, v.created_at, v.user_id = ${viewerId} as mine, ${reviewPhotoIds}
-      from reviews v
-      where v.room_id = ${roomId} and ${visibleReview('v')}
-        ${after ? sql`and (v.created_at, v.booking_id) < (${after.at}, ${after.id})` : sql``}
+      select v.booking_id, v.score, v.body, v.created_at, ${cursorTimestamp(sql`v.created_at`)} as cursor_at,
+             v.user_id = ${viewerId} as mine, ${reviewPhotoIds}
+      ${source} ${before}
       order by v.created_at desc, v.booking_id desc limit ${query.limit + 1}`),
     q.query<{ score: number; n: number }>(sql`
-      select v.score, count(*) as n from reviews v
-      where v.room_id = ${roomId} and ${visibleReview('v')}
+      select v.score, count(*) as n ${source}
       group by v.score`),
   ]);
   const page = rows.slice(0, query.limit);
@@ -186,7 +192,7 @@ export async function roomReviews(
       mine: r.mine,
     })),
     nextCursor:
-      rows.length > query.limit && last ? encodeCursor(last.created_at, last.booking_id) : null,
+      rows.length > query.limit && last ? encodeCursor(last.cursor_at, last.booking_id) : null,
     average: count > 0 ? Math.round((sum / count) * 100) / 100 : null,
     count,
     histogram,

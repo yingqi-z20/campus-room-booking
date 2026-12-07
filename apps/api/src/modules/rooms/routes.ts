@@ -154,9 +154,9 @@ export function roomRoutes(ctx: AppContext): FastifyPluginAsyncZod {
         config: photoUpload,
         schema: { params: IdParams, response: { 200: z.object({ photo: RoomPhoto }) } },
       },
-      async (req) => {
+      async (req, reply) => {
         const actor = actorOf(req);
-        return setRoomPhoto(ctx, actor, req.params.id, () => uploadedImage(req));
+        return setRoomPhoto(ctx, actor, req.params.id, () => uploadedImage(req, reply));
       },
     );
 
@@ -166,9 +166,9 @@ export function roomRoutes(ctx: AppContext): FastifyPluginAsyncZod {
         config: photoUpload,
         schema: { params: IdParams, response: { 200: z.object({ photo: RoomPhoto }) } },
       },
-      async (req) => {
+      async (req, reply) => {
         const actor = actorOf(req);
-        return addGalleryPhoto(ctx, actor, req.params.id, () => uploadedImage(req));
+        return addGalleryPhoto(ctx, actor, req.params.id, () => uploadedImage(req, reply));
       },
     );
 
