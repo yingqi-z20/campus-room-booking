@@ -25,7 +25,9 @@ async function reviewFiles(page: Page) {
 const editorOf = (page: Page) => page.getByRole('dialog', { name: '评价这次使用' });
 async function saveReview(page: Page) {
   const [response] = await Promise.all([
-    page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/review')),
+    page.waitForResponse(
+      (r) => ['PUT', 'PATCH'].includes(r.request().method()) && r.url().endsWith('/review'),
+    ),
     editorOf(page).getByRole('button', { name: '保存', exact: true }).click(),
   ]);
   return response;
@@ -206,6 +208,120 @@ test('reconciles edits across tabs and retries only expired uploads', async ({
     .filter({ hasText: draft })
     .getByRole('button', { name: '修改评价' })
     .click();
+  await editor.getByRole('button', { name: '删除评价' }).click();
+  await expect(editor).toHaveCount(0);
+});
+
+test('a photo-only edit preserves the score and text saved in another tab', async ({
+  page,
+  signIn,
+}) => {
+  await signIn('demo.student1');
+  const past = 'me/bookings?when=past';
+  const original = '设备使用记录';
+  const updated = '设备使用记录，投影效果很好';
+  await page.goto(past);
+  await page.getByRole('button', { name: '评价', exact: true }).first().click();
+  const editor = editorOf(page);
+  await editor.getByRole('radio', { name: '3 星' }).press('Space');
+  await editor.getByRole('textbox').fill(original);
+  expect((await saveReview(page)).status()).toBe(200);
+
+  const edit = (tab: Page) =>
+    tab
+      .getByRole('listitem')
+      .filter({ hasText: original })
+      .getByRole('button', { name: '修改评价' });
+  await edit(page).click();
+  await editor.locator('input[type=file]').setInputFiles((await reviewFiles(page))[0]!);
+  const other = await page.context().newPage();
+  await other.goto(past);
+  await edit(other).click();
+  await editorOf(other).getByRole('radio', { name: '5 星' }).press('Space');
+  await editorOf(other).getByRole('textbox').fill(updated);
+  expect((await saveReview(other)).status()).toBe(200);
+  await other.close();
+
+  const saved = await saveReview(page);
+  expect(saved.status()).toBe(200);
+  const { review } = (await saved.json()) as BookingOut;
+  expect(review).toMatchObject({ score: 5, body: updated });
+  expect(review?.photos).toHaveLength(1);
+  await edit(page).click();
+  await editor.getByRole('button', { name: '删除评价' }).click();
+  await expect(editor).toHaveCount(0);
+});
+
+test('retries a committed review after its response is lost', async ({ page, signIn, db }) => {
+  await signIn('demo.student1');
+  await page.goto('me/bookings?when=past');
+  await page.getByRole('button', { name: '评价', exact: true }).first().click();
+  const editor = editorOf(page);
+  const text = editor.getByRole('textbox');
+  const stars = (n: number) => editor.getByRole('radio', { name: `${n} 星` });
+  const original = '白板书写流畅';
+  const otherBody = '白板书写流畅，投影也清晰';
+  await stars(3).press('Space');
+  await text.fill(original);
+  const booking = (await (await saveReview(page)).json()) as BookingOut;
+  const edit = page
+    .getByRole('listitem')
+    .filter({ hasText: original })
+    .getByRole('button', { name: '修改评价' });
+  const interruptSave = async (committed: boolean) => {
+    await page.route(
+      '**/bookings/*/review',
+      async (route) => {
+        if (committed) expect((await route.fetch()).status()).toBe(200);
+        await route.abort('connectionreset');
+      },
+      { times: 1 },
+    );
+    await editor.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(editor.getByRole('alert')).toBeVisible();
+  };
+
+  await edit.click();
+  await stars(5).press('Space');
+  await editor.locator('input[type=file]').setInputFiles((await reviewFiles(page))[0]!);
+  await interruptSave(true);
+  await db.rows('update reviews set body = $2 where booking_id = $1', [booking.id, otherBody]);
+  await stars(3).press('Space');
+  await editor.getByRole('button', { name: '移除第 1 张图片' }).click();
+  // The retry is disconnected before the server handles it. The next one must still
+  // revert the committed five stars and remove the uploaded photo.
+  await interruptSave(false);
+  const revertedScore = await saveReview(page);
+  expect(revertedScore.status()).toBe(200);
+  expect(((await revertedScore.json()) as BookingOut).review).toMatchObject({
+    score: 3,
+    body: otherBody,
+    photos: [],
+  });
+
+  await expect(page.getByText(otherBody, { exact: true })).toBeVisible();
+  await edit.click();
+  const delayedBody = '重新编辑的正文';
+  await text.fill(delayedBody);
+  await interruptSave(false);
+  await db.rows('update reviews set score = 4 where booking_id = $1', [booking.id]);
+  await text.fill(otherBody);
+  // Apply the interrupted edit after the retry has already chosen its PATCH fields.
+  await page.route(
+    '**/bookings/*/review',
+    async (route) => {
+      expect((await route.fetch({ postData: { body: delayedBody } })).status()).toBe(200);
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  const revertedText = await saveReview(page);
+  expect(revertedText.status()).toBe(200);
+  expect(((await revertedText.json()) as BookingOut).review).toMatchObject({
+    score: 4,
+    body: otherBody,
+  });
+  await edit.click();
   await editor.getByRole('button', { name: '删除评价' }).click();
   await expect(editor).toHaveCount(0);
 });

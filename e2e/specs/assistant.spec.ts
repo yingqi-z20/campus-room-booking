@@ -92,11 +92,15 @@ test('resolves an older room choice with its original comparison, dates and sect
   today,
 }) => {
   const from = addDays(today, 2);
-  const created = await db.rows<{ id: string }>(`
+  const selectedCode = `CHOICE-1${'W'.repeat(54)}`;
+  const created = await db.rows<{ id: string }>(
+    `
     insert into rooms (id, code, name, capacity, campus_id, building_id, department_id, qr_token)
-    select uuidv7(), 'CHOICE-' || n || case when n = 1 then repeat('W', 54) else '' end,
+    select uuidv7(), case when n = 1 then $1 else 'CHOICE-' || n end,
            '同名研讨间', 8, campus_id, building_id, department_id, uuidv7()::text
-    from rooms cross join generate_series(1, 7) as n where code = 'JX-101' returning id`);
+    from rooms cross join generate_series(1, 7) as n where code = 'JX-101' returning id`,
+    [selectedCode],
+  );
   try {
     await signIn('demo.student2');
     await page.goto('assistant');
@@ -122,7 +126,7 @@ test('resolves an older room choice with its original comparison, dates and sect
     }
     const draft = '我还想了解这些资源的配套设施';
     await box.fill(draft);
-    const choice = choices.filter({ hasText: 'CHOICE-2' });
+    const choice = choices.filter({ hasText: selectedCode });
     await page.route(
       '**/api/v1/assistant',
       (route) => route.fulfill({ status: 503, json: { error: { code: 'UPSTREAM_FAILED' } } }),
@@ -138,16 +142,25 @@ test('resolves an older room choice with its original comparison, dates and sect
     expect(reply.status()).toBe(200);
     expect(await reply.json()).toMatchObject({
       kind: 'info',
-      query: { resources: ['CHOICE-2', 'JX-101'], from, days: 2, sections: ['calendar', 'rules'] },
+      query: {
+        resources: [selectedCode, 'JX-101'],
+        from,
+        days: 2,
+        sections: ['calendar', 'rules'],
+      },
       facts: {
         choices: [],
         items: [
-          { code: 'CHOICE-2', calendar: [{ day: from }, { day: addDays(from, 1) }] },
+          { code: selectedCode, calendar: [{ day: from }, { day: addDays(from, 1) }] },
           { code: 'JX-101' },
         ],
       },
     });
-    await expect(chat.getByRole('article').filter({ hasText: 'CHOICE-2' })).toBeVisible();
+    await expect(chat.getByRole('heading', { name: `${selectedCode} · 同名研讨间` })).toBeVisible();
+    await expect(chat.getByText(`我指的是 ${selectedCode}`, { exact: false })).toBeInViewport({
+      ratio: 1,
+    });
+    await expectNoOverflow(page);
     await expect(chat.getByRole('article').filter({ hasText: 'JX-101' })).toHaveCount(2);
     await expect(box).toHaveValue(draft);
   } finally {
@@ -286,6 +299,27 @@ test('chooses a campus for a shared building and explicitly broadens a personal 
   } finally {
     await db.rows("delete from rooms where code = 'BOOKING-NAME'");
     await db.rows('delete from buildings where id = $1', [building.id]);
+  }
+});
+
+test('keeps rating preferences when continuing an empty time search in the directory', async ({
+  page,
+  signIn,
+}) => {
+  await signIn('demo.student4');
+  for (const preference of ['至少 4.5 星', '优先高分']) {
+    await page.goto('assistant');
+    if (preference === '优先高分') await page.getByRole('button', { name: '新对话' }).click();
+    await page
+      .getByRole('textbox', { name: '描述你的需求' })
+      .fill(`明天找 99999 人的资源，${preference}`);
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    await page.getByRole('link', { name: '去资源目录' }).click();
+    await expect(page.getByLabel('所需人数')).toHaveValue('99999');
+    await expect(page.getByLabel('排序')).toHaveValue('ratingDesc');
+    await expect(page).toHaveURL(
+      (url) => url.searchParams.get('minRating') === (preference === '至少 4.5 星' ? '4.5' : null),
+    );
   }
 });
 

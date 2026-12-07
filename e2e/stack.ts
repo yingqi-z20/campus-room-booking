@@ -248,11 +248,14 @@ function fakeModel(): void {
       } else if (today && /明天|tomorrow/i.test(text)) {
         const day = addDays(today, 1);
         const people = /(\d+)\s*(人|people|person)/i.exec(text)?.[1];
+        const minRating = /至少 ([\d.]+) 星/.exec(text)?.[1];
         const args = {
           day,
           resource: microscope ? '显微镜' : (resource ?? null),
           ...(microscope ? { duration: 120 } : {}),
           ...(people ? { attendees: Number(people) } : {}),
+          ...(minRating ? { minRating: Number(minRating) } : {}),
+          ...(text.includes('优先高分') ? { highestRated: true } : {}),
           ...(/下午|afternoon/i.test(text) ? { earliest: '13:00', latest: '18:00' } : {}),
           ...(/投影|projector/i.test(text) ? { tags: ['projector'] } : {}),
         };

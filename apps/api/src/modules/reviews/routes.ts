@@ -8,6 +8,7 @@ import {
   ModerateRequest,
   Ok,
   ReviewInput,
+  ReviewPatch,
   RoomReviewQuery,
   RoomReviews,
 } from '@rooms/shared/contracts';
@@ -40,12 +41,17 @@ export function reviewRoutes(ctx: AppContext): FastifyPluginAsyncZod {
     app.post(
       '/bookings/:id/review/photos',
       { config: photoUpload, schema: { params: IdParams, response: { 200: CreatedId } } },
-      async (req) => stageReviewPhoto(ctx, actorOf(req), req.params.id, await uploadedImage(req)),
+      async (req) => stageReviewPhoto(ctx, actorOf(req), req.params.id, () => uploadedImage(req)),
     );
     app.put(
       '/bookings/:id/review',
       { schema: { params: IdParams, body: ReviewInput, response: { 200: BookingOut } } },
-      async (req) => saveReview(ctx, actorOf(req), req.params.id, req.body),
+      async (req) => saveReview(ctx, actorOf(req), req.params.id, { ...req.body, method: 'PUT' }),
+    );
+    app.patch(
+      '/bookings/:id/review',
+      { schema: { params: IdParams, body: ReviewPatch, response: { 200: BookingOut } } },
+      async (req) => saveReview(ctx, actorOf(req), req.params.id, { ...req.body, method: 'PATCH' }),
     );
     app.delete(
       '/bookings/:id/review',

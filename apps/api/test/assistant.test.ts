@@ -1033,21 +1033,27 @@ describe('looking up resource information and personal records', () => {
       kind: 'campuses' | 'buildings' | 'departments',
       code: string,
       name: string,
-      campusId?: string,
+      details: { campusId?: string; nameEn?: string } = {},
     ) => {
       const res = await w.school.client.post(`${API}/admin/catalog/${kind}`, {
         code,
         name,
-        campusId,
+        ...details,
       });
       expect(res.statusCode, res.body).toBe(200);
       return res.json<{ id: string }>().id;
     };
-    const campus = await createEntry('campuses', 'Lookup-North', '北部园区');
-    const otherCampus = await createEntry('campuses', 'LOOKUP-NORTH', '北部新区');
-    const building = await createEntry('buildings', 'Lookup-Hall', '同名教学楼', campus);
-    const otherBuilding = await createEntry('buildings', 'LOOKUP-HALL', '同名教学楼', otherCampus);
-    const shortened = await createEntry('buildings', 'YF-BLDG', '逸夫教学楼', campus);
+    const campus = await createEntry('campuses', 'Lookup-North', '北部园区', {
+      nameEn: 'West Park',
+    });
+    const otherCampus = await createEntry('campuses', 'LOOKUP-NORTH', 'West Park');
+    const building = await createEntry('buildings', 'Lookup-Hall', '同名教学楼', {
+      campusId: campus,
+    });
+    const otherBuilding = await createEntry('buildings', 'LOOKUP-HALL', '同名教学楼', {
+      campusId: otherCampus,
+    });
+    const shortened = await createEntry('buildings', 'YF-BLDG', '逸夫教学楼', { campusId: campus });
     const department = await createEntry('departments', 'Lookup-Dept', '材料院');
     const otherDepartment = await createEntry('departments', 'DEPT-OTHER', 'Lookup-Dept');
     const room = await w.room({ campusId: campus, buildingId: building, departmentId: department });
@@ -1076,6 +1082,11 @@ describe('looking up resource information and personal records', () => {
     const campuses = (await lookup({ campus: 'lookup-north' })).location;
     expect(campuses?.field).toBe('campus');
     expect(campuses?.matches.map((m) => m.id).sort()).toEqual([campus, otherCampus].sort());
+    const bilingual = await lookup({ campus: 'West Park' });
+    expect(bilingual.items).toEqual([]);
+    expect(bilingual.location?.matches.map((m) => m.id).sort()).toEqual(
+      [campus, otherCampus].sort(),
+    );
     const buildings = (await lookup({ building: '同名教学楼' })).location;
     expect(buildings?.field).toBe('building');
     expect(new Map(buildings?.matches.map((m) => [m.id, m.campus?.id]))).toEqual(
@@ -1094,7 +1105,7 @@ describe('looking up resource information and personal records', () => {
       location: { matches: [{ code: 'YF-BLDG', campus: { code: 'Lookup-North' } }] },
     });
     expect(JSON.stringify(lastExplanationFacts())).not.toContain(shortened);
-    const annex = await createEntry('buildings', 'YF-ANNEX', '新逸夫楼', otherCampus);
+    const annex = await createEntry('buildings', 'YF-ANNEX', '新逸夫楼', { campusId: otherCampus });
     const possible = (await lookup({ building: '逸夫楼' })).location;
     expect(possible?.matches.map((m) => m.id).sort()).toEqual([shortened, annex].sort());
     expect(await lookup({ building: 'YF-BLDG' })).toMatchObject({
@@ -1286,6 +1297,30 @@ describe('looking up resource information and personal records', () => {
         'broaderName',
       );
     }
+  });
+
+  it('keeps the last bookings list available for ordinal follow-ups after its final page', async () => {
+    const user = await signIn(t);
+    const roomId = await w.room({ rules: { approvalMode: 'auto' } });
+    const days = ['08', '09', '10', '11', '14', '15'];
+    await book(
+      user.client,
+      days.map((day) => ({ roomId, day: `2026-12-${day}`, start: 480, end: 570 })),
+    );
+    const first = await info(user.client, 'get_my_bookings', {});
+    if (first.facts.topic !== 'bookings') throw new Error('expected bookings');
+    expect(first.facts.items).toHaveLength(6);
+    const history = [personalTurn(first)];
+    fake.replies.push(toolCall({ page: 2 }, 'get_my_bookings'));
+    const beyond = await user.client.post(`${API}/assistant`, { message: '下一页', history });
+    expect(beyond.json()).toEqual({
+      kind: 'clarify',
+      message: null,
+      detail: { reason: 'endOfBookings', lastPage: 1 },
+    });
+    history.push({ role: 'assistant', content: '符合条件的预约只到第 1 页。' });
+    const detail = await info(user.client, 'get_my_bookings', { item: 1 }, history);
+    expect(detail.facts).toMatchObject({ items: [{ id: first.facts.items[0]!.id }] });
   });
 
   it('explains exhausted notification pages and ordinals outside the most recent list', async () => {
@@ -1731,12 +1766,25 @@ describe('looking up resource information and personal records', () => {
       user.client,
       days.map((d) => ({ roomId: room, day: `2026-12-${d}`, start: 480, end: 570 })),
     );
-    const args = { when: 'all', resource: 'PAGE-A', status: ['approved'] };
+    const args = {
+      when: 'all' as const,
+      resource: 'PAGE-A',
+      status: ['approved' as const],
+      from: '2026-12-08',
+      to: '2026-12-17',
+    };
     const recent = await info(user.client, 'get_my_bookings', args);
     if (recent.facts.topic !== 'bookings') throw new Error('expected bookings');
     expect(recent.facts.total).toBe(8);
     expect(recent.facts.items.map((b) => b.day)).not.toContain('2026-12-08');
     const bookingHistory = [personalTurn(recent)];
+    const nextPage = await info(user.client, 'get_my_bookings', { page: 2 }, bookingHistory);
+    expect(nextPage.query).toEqual({ topic: 'bookings', ...args, page: 2 });
+    expect(nextPage.facts).toMatchObject({
+      total: 8,
+      page: 2,
+      items: [{ day: '2026-12-09' }, { day: '2026-12-08' }],
+    });
     const firstDetail = await info(user.client, 'get_my_bookings', { item: 1 }, bookingHistory);
     expect(firstDetail.facts).toMatchObject({ items: [{ id: recent.facts.items[0]!.id }] });
     bookingHistory.push(personalTurn(firstDetail));
@@ -1750,6 +1798,11 @@ describe('looking up resource information and personal records', () => {
     const earlierLists: AssistantRequest['earlierLists'] = [{ topic: 'bookings', ids }];
     const fourth = await info(user.client, 'get_my_bookings', { item: 4 }, details, earlierLists);
     expect(fourth.facts).toMatchObject({ items: [{ id: ids[3] }] });
+    const resumedPage = await info(user.client, 'get_my_bookings', { page: 2 }, details, [
+      { topic: 'bookings', ids, ...args },
+    ]);
+    expect(resumedPage.query).toEqual(nextPage.query);
+    expect(resumedPage.facts).toEqual(nextPage.facts);
     const otherUser = await signIn(t);
     const foreign = await info(
       otherUser.client,

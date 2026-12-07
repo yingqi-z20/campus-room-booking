@@ -7,6 +7,7 @@ import {
   type BookingStatus,
   type ItemResults,
   type ReviewInput,
+  type ReviewPatch,
 } from '@rooms/shared/contracts';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef } from 'react';
@@ -94,9 +95,11 @@ export function useCheckIn(success: string) {
   });
 }
 
-export function useSaveReview(id: string, success: string) {
+export function useSaveReview(booking: BookingOut, success: string) {
   const refresh = useRefresh();
   const staged = useRef(new WeakMap<File, string>());
+  const baseline = useRef<Pick<ReviewPatch, 'score' | 'body'> | null>(booking.review);
+  const uncertain = useRef<ReviewPatch | null>(null);
   const save = useMutation({
     mutationFn: async ({
       review,
@@ -105,8 +108,52 @@ export function useSaveReview(id: string, success: string) {
       review: ReviewInput;
       photos: (File | string)[] | undefined;
     }) => {
-      const path = `/bookings/${id}/review`;
-      if (!photos) return api.put<BookingOut>(path, review);
+      const path = `/bookings/${booking.id}/review`;
+      const submit = async (photoIds?: string[]) => {
+        const previous = uncertain.current;
+        let expectedPhotoIds = review.expectedPhotoIds;
+        if (previous && (!baseline.current || (photoIds && previous.photoIds))) {
+          const { review: current } = await api.get<BookingOut>(`/bookings/${booking.id}`);
+          if (current) {
+            if (!baseline.current && previous.score !== undefined) {
+              // The attempted creation now exists. Subsequent changes can use PATCH.
+              baseline.current = { score: previous.score, body: previous.body };
+            }
+            const currentIds = current.photos.map((p) => p.id);
+            const unchanged = (ids: string[] | undefined) =>
+              ids?.length === currentIds.length && ids.every((id, i) => id === currentIds[i]);
+            if (unchanged(previous.photoIds) || unchanged(previous.expectedPhotoIds)) {
+              expectedPhotoIds = currentIds;
+            }
+          }
+        }
+        const initial = baseline.current;
+        const submitted = { ...review, expectedPhotoIds, photoIds };
+        const patch: ReviewPatch = {
+          ...submitted,
+          score: review.score === initial?.score ? undefined : review.score,
+          body: review.body === initial?.body ? undefined : review.body,
+        };
+        try {
+          return initial
+            ? await api.patch<BookingOut>(path, patch)
+            : await api.put<BookingOut>(path, submitted);
+        } catch (err) {
+          // A disconnected request, unreadable response or gateway failure can hide a commit.
+          const ambiguous = !isApiError(err) || err.status === 0 || err.status >= 500;
+          if (ambiguous && initial) {
+            // Resend each attempted field with the editor's latest value, even when the
+            // previous write is still in flight. Keep the baseline for untouched fields.
+            baseline.current = {
+              score: patch.score === undefined ? initial.score : undefined,
+              body: patch.body === undefined ? initial.body : undefined,
+            };
+          }
+          uncertain.current = ambiguous ? (initial ? patch : submitted) : null;
+          throw err;
+        }
+      };
+      if (!photos) return submit();
       const photoIds: string[] = [];
       for (const photo of photos) {
         if (typeof photo === 'string') {
@@ -124,7 +171,7 @@ export function useSaveReview(id: string, success: string) {
         photoIds.push(fileId);
       }
       try {
-        return await api.put<BookingOut>(path, { ...review, photoIds });
+        return await submit(photoIds);
       } catch (err) {
         if (isApiError(err, 'INVALID_REFERENCE')) {
           const rejected = ReviewPhotoIds.safeParse(err.data);

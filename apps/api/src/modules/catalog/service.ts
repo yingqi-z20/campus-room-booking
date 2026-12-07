@@ -77,17 +77,17 @@ export function matchingLocations(
       select l.id, l.code, l.name, l.name_en as "nameEn", l.sort,
              ${building ? sql`json_build_object('id', c.id, 'code', c.code, 'name', c.name, 'nameEn', c.name_en)` : sql`null`} as campus,
              case when l.code = ${term} then 1 when ${code} = ${key} then 2
-                  when ${name} = ${key} then 3 when ${english} = ${key} then 4
-                  when strpos(${code}, ${key}) > 0 or strpos(${name}, ${key}) > 0 or strpos(${english}, ${key}) > 0 then 5
-                  ${prefix ? sql`when starts_with(l.name, ${prefix}) and right(l.name, 1) = '楼' then 6` : sql``}
+                  when ${key} in (${name}, ${english}) then 3
+                  when strpos(${code}, ${key}) > 0 or strpos(${name}, ${key}) > 0 or strpos(${english}, ${key}) > 0 then 4
+                  ${prefix ? sql`when starts_with(l.name, ${prefix}) and right(l.name, 1) = '楼' then 5` : sql``}
              end as rank
       from ${sql.identifier(table)} l
       ${building ? sql`join campuses c on c.id = l.campus_id` : sql``}
       ${building && campusId ? sql`where l.campus_id = ${campusId}` : sql``}
     )
-    select id, code, name, "nameEn", campus, rank = 6 as suggestion from (
+    select id, code, name, "nameEn", campus, rank = 5 as suggestion from (
       -- Partial matches and possible abbreviations belong on the same choice card.
-      select * from candidates where rank is not null order by least(rank, 5) fetch first row with ties
+      select * from candidates where rank is not null order by least(rank, 4) fetch first row with ties
     ) best order by rank, sort, code, id limit ${limit}`);
 }
 

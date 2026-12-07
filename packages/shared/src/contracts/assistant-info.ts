@@ -70,7 +70,13 @@ export const MyBookingArgs = z.object({
     ),
   status: z.array(BookingStatus).max(6).optional(),
   item,
-  page: z.number().int().min(1).max(10_000).optional(),
+  page: z
+    .number()
+    .int()
+    .min(1)
+    .max(10_000)
+    .optional()
+    .describe('For another page of the last booking list, supply only the page number'),
 });
 export const MyNotificationArgs = z.object({
   unread: z.boolean().optional(),
@@ -215,7 +221,7 @@ export const AssistantInfoTurn = z.object({
 /** A personal list still on screen whose original turn is outside the chat history window. */
 const listIds = z.array(Id).max(6);
 export const AssistantListRef = z.discriminatedUnion('topic', [
-  z.object({ topic: z.literal('bookings'), ids: listIds }),
+  MyBookingArgs.omit({ item: true }).extend({ topic: z.literal('bookings'), ids: listIds }),
   z.object({
     topic: z.literal('notifications'),
     ids: listIds,

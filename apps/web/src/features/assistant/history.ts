@@ -26,7 +26,7 @@ export function conversationHistory(
     const ids = turn.shown.map((ref) => ref.id);
     earlierLists.unshift(
       query.topic === 'bookings'
-        ? { topic: 'bookings', ids }
+        ? { ...query, ids }
         : { topic: 'notifications', ids, unread: query.unread, nextCursor: turn.nextCursor },
     );
   }

@@ -67,6 +67,9 @@ function resultHeading(t: ReturnType<typeof useI18n>['t'], reply: SearchResult):
 
 function clarifyMessage(t: ReturnType<typeof useI18n>['t'], reply: AssistantClarifyReply): string {
   if (reply.message) return reply.message;
+  if (reply.detail?.reason === 'endOfBookings') {
+    return t('assistant.endOfBookings', { page: reply.detail.lastPage });
+  }
   if (reply.detail?.reason === 'endOfNotifications') return t('assistant.endOfNotifications');
   if (reply.detail?.reason === 'itemOutOfRange') {
     const { count } = reply.detail;
@@ -371,7 +374,7 @@ function Question({ id, text }: { id?: string; text: string }) {
   const { t } = useI18n();
   return (
     <li id={id} className="flex scroll-mt-32 justify-end pl-10 md:scroll-mt-20">
-      <p className="max-w-xl rounded-2xl rounded-br-md bg-brand px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-on-brand">
+      <p className="max-w-xl rounded-2xl rounded-br-md bg-brand px-4 py-2.5 text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap text-on-brand">
         <span className="sr-only">{t('assistant.youSaid')}</span>
         {text}
       </p>
@@ -399,7 +402,7 @@ function Answer({ id, children }: { id?: string; children: ReactNode }) {
 
 function Bubble({ children }: { children: ReactNode }) {
   return (
-    <div className="w-fit max-w-xl rounded-2xl rounded-tl-md border border-line bg-surface px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-ink">
+    <div className="w-fit max-w-xl rounded-2xl rounded-tl-md border border-line bg-surface px-4 py-2.5 text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap text-ink">
       {children}
     </div>
   );
@@ -452,6 +455,8 @@ function directorySearch(query: AssistantQuery): string {
   if (query.campus) params.set('campus', query.campus.id);
   if (query.attendees > 1) params.set('seats', String(query.attendees));
   if (query.tags.length > 0) params.set('tags', query.tags.map((tag) => tag.id).join(','));
+  if (query.minRating !== undefined) params.set('minRating', String(query.minRating));
+  if (query.highestRated || query.minRating !== undefined) params.set('sort', 'ratingDesc');
   const search = params.toString();
   return search ? `?${search}` : '';
 }

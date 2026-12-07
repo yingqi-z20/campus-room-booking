@@ -32,10 +32,10 @@ async function storeUpload(
   ctx: AppContext,
   actor: Actor,
   roomId: string,
-  upload: Buffer,
+  readUpload: () => Promise<Buffer>,
   link: (tx: Tx, fileId: string, departmentId: string) => Promise<void>,
 ): Promise<string> {
-  return storePhotoUpload(ctx, actor, 'room_photo', upload, {
+  return storePhotoUpload(ctx, actor, 'room_photo', readUpload, {
     link: async (tx, id) => {
       const departmentId = await lockEditable(tx, actor, roomId);
       await link(tx, id, departmentId);
@@ -48,7 +48,7 @@ export async function addGalleryPhoto(
   ctx: AppContext,
   actor: Actor,
   roomId: string,
-  upload: Buffer,
+  readUpload: () => Promise<Buffer>,
 ): Promise<{ photo: RoomPhoto }> {
   await assertEditable(ctx, actor, roomId);
   // Refuse a full gallery before the work of processing the image; checked again below.
@@ -58,7 +58,7 @@ export async function addGalleryPhoto(
   if ((count?.n ?? 0) >= MAX_GALLERY_PHOTOS) {
     throw new AppError('GALLERY_FULL', { params: { max: MAX_GALLERY_PHOTOS } });
   }
-  const fileId = await storeUpload(ctx, actor, roomId, upload, async (tx, id, departmentId) => {
+  const fileId = await storeUpload(ctx, actor, roomId, readUpload, async (tx, id, departmentId) => {
     const current = await tx.one<{ n: number; next: number }>(sql`
       select count(*)::int as n, coalesce(max(position) + 1, 0)::int as next
       from room_photos where room_id = ${roomId}`);
@@ -148,10 +148,10 @@ export async function setRoomPhoto(
   ctx: AppContext,
   actor: Actor,
   roomId: string,
-  upload: Buffer,
+  readUpload: () => Promise<Buffer>,
 ): Promise<{ photo: RoomPhoto }> {
   await assertEditable(ctx, actor, roomId);
-  const fileId = await storeUpload(ctx, actor, roomId, upload, async (tx, id, departmentId) => {
+  const fileId = await storeUpload(ctx, actor, roomId, readUpload, async (tx, id, departmentId) => {
     await tx.query(sql`
       update rooms set photo_id = ${id}, revision = revision + 1 where id = ${roomId}`);
     await audit(tx, actor, {

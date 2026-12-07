@@ -41,13 +41,14 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
   const [photoError, setPhotoError] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const previews = useRef(new Set<string>());
+  const removedUploads = useRef(new Set<string>());
   useEffect(() => {
     const urls = previews.current;
     return () => {
       for (const url of urls) URL.revokeObjectURL(url);
     };
   }, []);
-  const { save, stagedId } = useSaveReview(booking.id, t('mine.review.saved'));
+  const { save, stagedId } = useSaveReview(booking, t('mine.review.saved'));
   const remove = useDeleteReview(t('mine.review.removed'));
   const busy = save.isPending || remove.isPending;
   const canSave = score > 0 && photos.length <= MAX_REVIEW_PHOTOS && !busy;
@@ -62,7 +63,9 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
     // Keep the server's order and our own removals. New local files may already have
     // been published if a previous save succeeded but its response was lost.
     const removed = published.filter((old) => !photos.some((p) => p.source === old.id));
-    const kept = current.data.filter((p) => !removed.some((old) => old.id === p.id));
+    const kept = current.data.filter(
+      (p) => !removedUploads.current.has(p.id) && !removed.some((old) => old.id === p.id),
+    );
     const local = photos.filter(
       ({ source }) =>
         typeof source !== 'string' && !current.data.some((p) => p.id === stagedId(source)),
@@ -106,6 +109,10 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
     setSelection([...photos, ...added]);
   };
   const removePhoto = (photo: SelectedPhoto) => {
+    if (typeof photo.source !== 'string') {
+      const id = stagedId(photo.source);
+      if (id) removedUploads.current.add(id);
+    }
     if (previews.current.delete(photo.thumb)) URL.revokeObjectURL(photo.thumb);
     const remaining = photos.filter((p) => p.thumb !== photo.thumb);
     if (remaining.length <= MAX_REVIEW_PHOTOS) setPhotoError('');

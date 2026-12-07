@@ -80,10 +80,17 @@ export function readInfoQuery(
   if (!topic || typeof args !== 'object' || args === null || Array.isArray(args)) return null;
   const parsed = AssistantInfoQuery.safeParse({ ...args, topic });
   if (!parsed.success) return null;
-  const q = parsed.data;
+  let q = parsed.data;
   // An item refers to the displayed record even if it no longer matches the list filters.
   if ((q.topic === 'bookings' || q.topic === 'notifications') && q.item !== undefined)
     return { topic: q.topic, item: q.item };
+  if (q.topic === 'bookings' && q.page !== undefined) {
+    const { topic, page, ...filters } = q;
+    if (!Object.keys(filters).length) {
+      const previous = lastList(history, topic);
+      if (previous?.query.topic === topic) q = { ...previous.query, page };
+    }
+  }
   if (q.topic === 'bookings' && q.from && q.to && q.from > q.to) return null;
   if (q.topic === 'bookings' && q.resource && q.resourceNameContains) return null;
   if (q.topic === 'notifications' && q.older) {
@@ -266,12 +273,12 @@ export function withEarlierLists(
   refs: readonly AssistantListRef[] = [],
 ): History {
   const lists: History = [];
-  for (const ref of refs) {
+  for (const { ids, ...ref } of refs) {
     if (lastList(history, ref.topic)) continue;
-    const shown = ref.ids.map((id) => ({ id }));
+    const shown = ids.map((id) => ({ id }));
     lists.push(
       ref.topic === 'bookings'
-        ? { role: 'info', query: { topic: 'bookings' }, shown }
+        ? { role: 'info', query: ref, shown }
         : {
             role: 'info',
             query: { topic: 'notifications', unread: ref.unread },
@@ -333,6 +340,13 @@ export async function lookupInfo(
           resourceNameContains: query.resourceNameContains,
         },
       );
+      if (page > 1 && total > 0 && !items.length) {
+        return {
+          kind: 'clarify',
+          message: null,
+          detail: { reason: 'endOfBookings', lastPage: Math.ceil(total / LIMIT) },
+        };
+      }
       return {
         topic: 'bookings',
         items: items.map((b) => AssistantBooking.parse(b)),

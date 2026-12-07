@@ -156,7 +156,7 @@ export function roomRoutes(ctx: AppContext): FastifyPluginAsyncZod {
       },
       async (req) => {
         const actor = actorOf(req);
-        return setRoomPhoto(ctx, actor, req.params.id, await uploadedImage(req));
+        return setRoomPhoto(ctx, actor, req.params.id, () => uploadedImage(req));
       },
     );
 
@@ -168,7 +168,7 @@ export function roomRoutes(ctx: AppContext): FastifyPluginAsyncZod {
       },
       async (req) => {
         const actor = actorOf(req);
-        return addGalleryPhoto(ctx, actor, req.params.id, await uploadedImage(req));
+        return addGalleryPhoto(ctx, actor, req.params.id, () => uploadedImage(req));
       },
     );
 

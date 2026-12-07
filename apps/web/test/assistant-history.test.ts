@@ -32,7 +32,13 @@ const option = (code: string, start: number, end: number): AssistantOption => ({
 it('retains the latest list of each topic after three detail exchanges', () => {
   const ids = Array.from({ length: 6 }, () => crypto.randomUUID());
   const shown = ids.map((id) => ({ id, room: 'A' }));
-  const bookings: AssistantTurn = { role: 'info', query: { topic: 'bookings' }, shown };
+  const bookingQuery = {
+    topic: 'bookings',
+    when: 'past',
+    resourceNameContains: 'Studio',
+    page: 2,
+  } as const;
+  const bookings: AssistantTurn = { role: 'info', query: bookingQuery, shown };
   const notifications: AssistantTurn = {
     role: 'info',
     query: { topic: 'notifications', unread: true },
@@ -48,7 +54,7 @@ it('retains the latest list of each topic after three detail exchanges', () => {
   expect(context).toEqual({
     history: details,
     earlierLists: [
-      { topic: 'bookings', ids },
+      { ...bookingQuery, ids },
       { topic: 'notifications', ids: [ids[0]], unread: true, nextCursor: 'cursor' },
     ],
   });

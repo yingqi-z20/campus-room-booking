@@ -10,12 +10,10 @@ import { visibleReview } from '../reviews/visible.ts';
 import { processPhoto, removeImage, storeImage } from './images.ts';
 
 type PhotoKind = 'room_photo' | 'review_photo';
+const MAX_BUFFERED_PHOTO_UPLOADS = 4;
 const MAX_CONCURRENT_PHOTO_CONVERSIONS = 2;
+let bufferedUploads = 0;
 let processingPhotos = 0;
-
-function assertPhotoCapacity() {
-  if (processingPhotos >= MAX_CONCURRENT_PHOTO_CONVERSIONS) throw new AppError('BUSY');
-}
 
 export const photoUrls = (id: string): Photo => ({
   id,
@@ -25,8 +23,6 @@ export const photoUrls = (id: string): Photo => ({
 
 export async function uploadedImage(req: FastifyRequest): Promise<Buffer> {
   if (!req.isMultipart()) throw new AppError('UNSUPPORTED_MEDIA_TYPE');
-  // Reject before buffering when already full. A slow upload does not reserve a slot.
-  assertPhotoCapacity();
   let image: Buffer | undefined;
   // Consume the whole form so the configured one-file and field limits also apply after the photo.
   for await (const part of req.files()) {
@@ -40,9 +36,12 @@ export async function uploadedImage(req: FastifyRequest): Promise<Buffer> {
   return image;
 }
 
-async function processUpload(upload: Buffer, reserveQuota?: () => Promise<void>) {
-  // Other uploads may have started while this body was being read and checked.
-  assertPhotoCapacity();
+function assertConversionCapacity() {
+  if (processingPhotos >= MAX_CONCURRENT_PHOTO_CONVERSIONS) throw new AppError('BUSY');
+}
+
+async function convertUpload(upload: Buffer, reserveQuota?: () => Promise<void>) {
+  assertConversionCapacity();
   processingPhotos++;
   try {
     await reserveQuota?.();
@@ -52,18 +51,33 @@ async function processUpload(upload: Buffer, reserveQuota?: () => Promise<void>)
   }
 }
 
+async function processUpload(
+  readUpload: () => Promise<Buffer>,
+  reserveQuota?: () => Promise<void>,
+) {
+  assertConversionCapacity();
+  if (bufferedUploads >= MAX_BUFFERED_PHOTO_UPLOADS) throw new AppError('BUSY');
+  bufferedUploads++;
+  try {
+    // Keep the reservation until decoding is done. Each body has its own multipart size limit.
+    return await convertUpload(await readUpload(), reserveQuota);
+  } finally {
+    bufferedUploads--;
+  }
+}
+
 /** Encode before locking the room or booking. Both variants are on disk before the file row is visible. */
 export async function storePhotoUpload(
   ctx: AppContext,
   actor: Actor,
   kind: PhotoKind,
-  upload: Buffer,
+  readUpload: () => Promise<Buffer>,
   options: {
     reserveQuota?: () => Promise<void>;
     link: (tx: Tx, fileId: string) => Promise<void>;
   },
 ): Promise<string> {
-  const image = await processUpload(upload, options.reserveQuota);
+  const image = await processUpload(readUpload, options.reserveQuota);
   const id = uuidv7();
   const dir = ctx.config.uploads.dir;
   try {

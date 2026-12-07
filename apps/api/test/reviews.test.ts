@@ -13,6 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { sql } from '../src/db/client.ts';
 import { scanNoShows } from '../src/modules/attendance/service.ts';
 import * as images from '../src/modules/files/images.ts';
+import * as photos from '../src/modules/files/photos.ts';
 import { REVIEW_PHOTO_UPLOADS_PER_DAY, stageReviewPhoto } from '../src/modules/reviews/service.ts';
 import { cleanup } from '../src/modules/system/cleanup.ts';
 import {
@@ -305,6 +306,32 @@ describe('reviews', () => {
     ]);
   });
 
+  it('keeps concurrent text and score changes on a photo-only edit or retry', async () => {
+    const author = await signIn(t);
+    const id = await used(author, await w.room(), '2026-12-08');
+    await t.tdb.setClock('2026-12-08T03:00:00Z');
+    const path = `${API}/bookings/${id}/review`;
+    expect((await review(author, id, { score: 3, body: 'Original' })).statusCode).toBe(200);
+    const photoId = await stage(author, id);
+    const photos = { photoIds: [photoId], expectedPhotoIds: [] };
+    expect((await review(author, id, { score: 5, body: 'Updated elsewhere' })).statusCode).toBe(
+      200,
+    );
+    const edit = await author.client.patch(path, photos);
+    expect(edit.statusCode, edit.body).toBe(200);
+    expect(edit.json<BookingOut>().review).toMatchObject({
+      score: 5,
+      body: 'Updated elsewhere',
+      photos: [{ id: photoId }],
+    });
+    // An explicitly empty body clears the text; a retry of the photo request preserves it.
+    expect((await author.client.patch(path, { body: '' })).statusCode).toBe(200);
+    const retry = await author.client.patch(path, photos);
+    expect(retry.json<BookingOut>().review).toMatchObject({ score: 5, body: '' });
+    expect((await author.client.del(path)).statusCode).toBe(200);
+    expect(errorCode(await author.client.patch(path, photos))).toBe('NOT_FOUND');
+  });
+
   it('shares two processing slots across room and review photos and preserves quota when busy', async () => {
     const room = await w.room();
     const author = await signIn(t);
@@ -322,6 +349,15 @@ describe('reviews', () => {
     expect(existing.statusCode, existing.body).toBe(200);
     const photoId = existing.json<{ photo: { id: string } }>().photo.id;
 
+    const finishRead = Promise.withResolvers<Buffer>();
+    const read = vi.fn(() => finishRead.promise);
+    const delayed = stageReviewPhoto(
+      t.ctx,
+      { userId: other.userId, ip: other.client.ip, requestId: 'test', locale: 'zh-CN' },
+      otherBooking,
+      read,
+    );
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
     const resume = Promise.withResolvers<void>();
     const processPhoto = images.processPhoto;
     const hold = async (input: Buffer) => {
@@ -342,15 +378,9 @@ describe('reviews', () => {
       expect(rejected.statusCode).toBe(503);
       expect(errorCode(rejected)).toBe('BUSY');
       expect(errorCode(await cover())).toBe('BUSY');
-      // A body that passed the early capacity check must be checked again before charging quota.
-      await expect(
-        stageReviewPhoto(
-          t.ctx,
-          { userId: other.userId, ip: other.client.ip, requestId: 'test', locale: 'zh-CN' },
-          otherBooking,
-          png,
-        ),
-      ).rejects.toMatchObject({ code: 'BUSY' });
+      // Reading started before either conversion. Recheck capacity before charging quota.
+      finishRead.resolve(png);
+      await expect(delayed).rejects.toMatchObject({ code: 'BUSY' });
       expect(decoding).toHaveBeenCalledTimes(2);
       const key = `review-photo:${other.userId}`;
       expect(
@@ -358,12 +388,60 @@ describe('reviews', () => {
       ).toBeUndefined();
       expect((await other.client.get(thumb(photoId))).statusCode).toBe(200);
     } finally {
+      finishRead.resolve(png);
       resume.resolve();
       decoding.mockRestore();
-      await active;
+      await Promise.allSettled([delayed, active]);
     }
     expect((await active).map((r) => r.statusCode)).toEqual([200, 200]);
     expect((await upload(other, otherBooking, png)).statusCode).toBe(200);
+  });
+
+  it('bounds multipart readers across all photo routes and releases failed reads', async () => {
+    const room = await w.room();
+    const author = await signIn(t);
+    const booking = await used(author, room, '2026-12-08');
+    await t.tdb.setClock('2026-12-08T03:00:00Z');
+    const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'white' } })
+      .png()
+      .toBuffer();
+    const good = multipart('image/png', png);
+    const bad = multipart('text/plain', png);
+    const headers = { ...bad.headers, 'x-test-slow-upload': '1' };
+    const cover = `${API}/admin/rooms/${room}/photo`;
+    const gallery = `${API}/admin/rooms/${room}/gallery`;
+    const reviewPhotos = `${API}/bookings/${booking}/review/photos`;
+    const resume = Promise.withResolvers<void>();
+    const read = photos.uploadedImage;
+    const reading = vi.spyOn(photos, 'uploadedImage').mockImplementation(async (req) => {
+      if (req.headers['x-test-slow-upload']) await resume.promise;
+      return read(req);
+    });
+    const slow = [
+      w.school.client.put(cover, bad.payload, headers),
+      w.school.client.post(gallery, bad.payload, headers),
+    ];
+    try {
+      await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(2));
+      expect((await w.school.client.put(cover, good.payload, good.headers)).statusCode).toBe(200);
+      slow.push(
+        author.client.post(reviewPhotos, bad.payload, headers),
+        w.school.client.post(gallery, bad.payload, headers),
+      );
+      await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(5));
+      expect(errorCode(await upload(author, booking, png))).toBe('BUSY');
+      expect(reading).toHaveBeenCalledTimes(5);
+    } finally {
+      resume.resolve();
+      await Promise.all(slow);
+      reading.mockRestore();
+    }
+    expect((await Promise.all(slow)).map(errorCode)).toEqual(Array(4).fill('INVALID_IMAGE'));
+    expect((await upload(author, booking, png)).statusCode).toBe(200);
+    const key = `review-photo:${author.userId}`;
+    expect(await t.ctx.db.one(sql`select count from rate_limits where key = ${key}`)).toEqual({
+      count: 1,
+    });
   });
 
   it('reserves the last daily photo upload across bookings before decoding', async () => {

@@ -12,8 +12,8 @@ import { toQuery } from '../../lib/base.ts';
 import { AttendanceBadge, StatusBadge } from '../../ui/badge.tsx';
 import { Button } from '../../ui/button.tsx';
 import { Card } from '../../ui/layout.tsx';
+import { NotificationRow } from '../../ui/notification-row.tsx';
 import { Rating } from '../../ui/stars.tsx';
-import { NotificationRow } from '../notifications/page.tsx';
 import { RuleList, useLocationOf } from '../rooms/room-page.tsx';
 import { RoomContacts, RoomPhotos } from '../rooms/room-photos.tsx';
 
@@ -115,7 +115,7 @@ function ResourceFacts({
   const locate = useLocationOf();
   const name = format.name(room);
   return (
-    <article className="space-y-2 break-words">
+    <article className="space-y-2">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3>
           <Link
@@ -311,7 +311,7 @@ export function InfoCards({
             />
           )}
           {facts.items.map((b) => (
-            <article key={b.id} className="space-y-1 break-words">
+            <article key={b.id} className="space-y-1">
               <p className="flex flex-wrap items-baseline gap-2">
                 <Link className={linkClass} to={`/room/${b.room.id}`} state={{ via: 'assistant' }}>
                   {b.room.code} · {format.name(b.room)}
@@ -421,7 +421,7 @@ export function InfoCards({
   }
   return (
     <Card title={t(`assistant.info.${facts.topic}`)}>
-      <div className="space-y-3 text-sm text-ink">{content}</div>
+      <div className="space-y-3 text-sm wrap-anywhere text-ink">{content}</div>
     </Card>
   );
 }

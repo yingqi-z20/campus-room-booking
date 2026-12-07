@@ -27,6 +27,7 @@ export const assistant = defineMessages(
     sendHint: 'Enter 发送，Shift + Enter 换行',
     failed: '没有得到回复：{message}',
     clarifyFallback: '请说明想查哪项资源或哪条记录。查可预约时段时，请附上日期。',
+    endOfBookings: '符合条件的预约只到第 {page} 页。',
     endOfNotifications: '已是最后一页，没有更早的匹配通知。',
     emptyPreviousList: '上一页没有可按序号查看的记录。',
     itemOutOfRange: '上一页共 {count} 条记录，请选择第 1 至 {count} 条。',
@@ -116,6 +117,7 @@ export const assistant = defineMessages(
     failed: 'No answer: {message}',
     clarifyFallback:
       'Which resource or record would you like to look up? Include a date when looking for available times.',
+    endOfBookings: 'The last page of matching bookings is page {page}.',
     endOfNotifications: 'You have reached the last page of matching notifications.',
     emptyPreviousList: 'The previous list has no records to select.',
     itemOutOfRange: 'Choose a record numbered 1 through {count} on the previous page.',

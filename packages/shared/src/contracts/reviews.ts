@@ -24,15 +24,20 @@ export const ReviewPhotoIds = z
   .refine((ids) => new Set(ids).size === ids.length);
 
 /** Reviews are anonymous to other users; the body may be empty. */
-export const ReviewInput = z.object({
+const ReviewFields = z.object({
   score: Score,
-  body: LongText(1000).default(''),
+  body: LongText(1000),
   /** Omit to keep the current photos. An empty list clears them. */
   photoIds: ReviewPhotoIds.optional(),
   /** When replacing photos, detect edits since the client saw this ordered list. */
   expectedPhotoIds: ReviewPhotoIds.optional(),
 });
+export const ReviewInput = ReviewFields.extend({ body: ReviewFields.shape.body.default('') });
 export type ReviewInput = z.input<typeof ReviewInput>;
+
+/** Change only the supplied fields of an existing review. */
+export const ReviewPatch = ReviewFields.partial();
+export type ReviewPatch = z.input<typeof ReviewPatch>;
 
 /** A room's public reviews: no names. */
 export const PublicReview = z.object({

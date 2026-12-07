@@ -4,6 +4,7 @@ import type {
   ModerateRequest,
   PublicReview,
   ReviewInput,
+  ReviewPatch,
   RoomReviewQuery,
   RoomReviews,
 } from '@rooms/shared/contracts';
@@ -48,10 +49,10 @@ export async function stageReviewPhoto(
   ctx: AppContext,
   actor: Actor,
   bookingId: string,
-  upload: Buffer,
+  readUpload: () => Promise<Buffer>,
 ) {
   await reviewableBooking(ctx.db, actor.userId, bookingId, false);
-  const id = await storePhotoUpload(ctx, actor, 'review_photo', upload, {
+  const id = await storePhotoUpload(ctx, actor, 'review_photo', readUpload, {
     reserveQuota: () =>
       ctx.db.tx(async (tx) => {
         const attempts = await rateHit(tx, `review-photo:${actor.userId}`, 86_400_000);
@@ -79,15 +80,24 @@ export async function saveReview(
   ctx: AppContext,
   actor: Actor,
   bookingId: string,
-  input: z.output<typeof ReviewInput>,
+  input:
+    | (z.output<typeof ReviewInput> & { method: 'PUT' })
+    | (z.output<typeof ReviewPatch> & { method: 'PATCH' }),
 ) {
   await ctx.db.tx(async (tx) => {
     const b = await reviewableBooking(tx, actor.userId, bookingId, true);
-    const saved = await tx.one<{ created: boolean }>(sql`
-      insert into reviews (booking_id, user_id, room_id, score, body)
-      values (${bookingId}, ${actor.userId}, ${b.room_id}, ${input.score}, ${input.body})
-      on conflict (booking_id) do update set score = excluded.score, body = excluded.body
-      returning (xmax = 0) as created`);
+    const write =
+      input.method === 'PATCH'
+        ? sql`update reviews set score = coalesce(${input.score ?? null}, score),
+                              body = coalesce(${input.body ?? null}, body)
+            where booking_id = ${bookingId}
+            returning false as created, score`
+        : sql`insert into reviews (booking_id, user_id, room_id, score, body)
+            values (${bookingId}, ${actor.userId}, ${b.room_id}, ${input.score}, ${input.body})
+            on conflict (booking_id) do update set score = excluded.score, body = excluded.body
+            returning (xmax = 0) as created, score`;
+    const saved = await tx.one<{ created: boolean; score: number }>(write);
+    if (!saved) throw new AppError('NOT_FOUND');
     const photoChange =
       input.photoIds === undefined
         ? undefined
@@ -99,12 +109,12 @@ export async function saveReview(
             input.expectedPhotoIds,
           );
     await audit(tx, actor, {
-      action: saved?.created ? 'review.create' : 'review.update',
+      action: saved.created ? 'review.create' : 'review.update',
       targetType: 'booking',
       targetId: bookingId,
       roomId: b.room_id,
       departmentId: b.department_id,
-      data: { score: input.score, ...photoChange },
+      data: { score: saved.score, ...photoChange },
     });
   });
   return getBooking(ctx.db, actor.userId, bookingId);
