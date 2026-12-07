@@ -51,7 +51,7 @@ e2e/                 端到端测试（Playwright）
 
 JSON 业务接口主要使用 `packages/shared/src/contracts` 中的 Zod 定义。服务端按路由校验请求并序列化响应，网页复用这些类型。路由注册时生成接口说明，可从 `<APP_BASE_URL>/api/v1/openapi.json` 获取。业务错误的 JSON 包含 `error.code` 和 `error.requestId`，还可能带 `params`、`issues` 或 `data`。例如 `STALE_PREVIEW` 通过 `data` 返回新的预约预检结果。
 
-文件接口另有传输格式。OpenAPI 将 `multipart/form-data` 的文件字段列为必填项，CSV 导入预览和执行使用 `file`，资源封面和附图使用 `photo`。服务端也兼容自定义文件字段名，并忽略最多 10 个附带的文本字段。上传图片时，文件部分的 `Content-Type` 须为 `image/jpeg`、`image/png` 或 `image/webp`。下载导入模板和统计、预约导出时响应为 `text/csv`（UTF-8，含 BOM），资源照片为 `image/webp`，签到二维码为 `image/svg+xml`。
+文件接口另有传输格式。OpenAPI 将 `multipart/form-data` 的文件字段列为必填项，CSV 导入预览和执行使用 `file`，资源封面、相册和评价配图使用 `photo`。服务端也兼容自定义文件字段名，并忽略最多 10 个附带的文本字段。上传图片时，文件部分的 `Content-Type` 须为 `image/jpeg`、`image/png` 或 `image/webp`。下载导入模板和统计、预约导出时响应为 `text/csv`（UTF-8，含 BOM），资源照片和评价配图为 `image/webp`，签到二维码为 `image/svg+xml`。
 
 以下示例在测试站点以校级管理员登录后，在本站浏览器控制台预览一行用户导入。浏览器随同源请求发送会话 Cookie。写请求将当前会话的 `csrfToken` 放入 `X-CSRF-Token` 请求头。浏览器根据 `FormData` 自动生成带 boundary 的 Content-Type。
 
@@ -95,7 +95,7 @@ if (plan.token) {
 | 人员     | `users`、`user_identities`（统一身份认证的身份）、`admin_roles`、`room_grants`（资源管理员）                                            |
 | 登录     | `sessions`、`auth_requests`（进行中的统一身份认证登录）、`rate_limits`                                                                  |
 | 开放时间 | `time_templates`、`room_template_assignments`、`room_day_exceptions`                                                                    |
-| 预约     | `booking_batches`、`bookings`、`attendance_events`、`no_show_strikes`、`booking_restrictions`、`reviews`                                |
+| 预约     | `booking_batches`、`bookings`、`attendance_events`、`no_show_strikes`、`booking_restrictions`、`reviews`、`review_photos`               |
 | 通知     | `notifications`（站内通知）、`email_outbox`（待发和已发的汇总邮件）                                                                     |
 | 系统     | `audit_log`、`settings`、`job_runs`（后台任务的运行记录）、`instance`（校区时区）                                                       |
 
@@ -185,9 +185,19 @@ approved ──> cancelled | revoked
 
 ## 评价
 
-预约已批准、已经结束、而且不是爽约的，申请人可以评价一次（1～5 分加文字），之后可以修改或删除。资源页公开的评价列表和评分不显示作者。场次事后被更正为爽约时，它的评价不再计入评分和列表，更正回来后恢复。
+预约已批准、已经结束、而且不是爽约的，申请人可以评价一次（1～5 分，可附文字和最多 3 张图片），之后可以修改或删除。资源页公开的评价列表和评分不显示作者。场次事后被更正为爽约时，它的评价不再计入评分和列表，更正回来后恢复。
 
 资源的管理者可以隐藏评价，可附说明，说明只有管理者能看到。隐藏的评价只有作者本人和管理者能看到；作者可以修改，修改后仍然隐藏；隐藏期间作者不能删除（`REVIEW_HIDDEN`），否则删除后重写一条就绕过了隐藏。管理者恢复显示后可以删除。管理员不能删除评价。
+
+配图在点击保存后逐张上传至 `POST /bookings/:id/review/photos`，获取与该申请人和预约绑定的文件 ID。从首次上传起，每个账号在一个 24 小时的计数窗口内最多可提交 24 张评价图片进行转码，所有预约共用额度。数据库在转码前计数，超过额度返回 HTTP 429 和 `REVIEW_PHOTO_UPLOAD_LIMIT`。转码失败也计入次数。
+
+每个 API 进程同时最多处理两张图片，资源封面、相册和评价配图共用这两个名额。名额已满时，新上传返回 HTTP 503 和 `BUSY`，可以稍后重试。这次拒绝不占用账号的评价配图额度。
+
+`PUT /bookings/:id/review` 在一个事务内保存评价及有序的 `photoIds`。省略该字段时保留原图，传空数组时清空。网页修改配图时，通过 `expectedPhotoIds` 发送上次看到的已发表图片 ID。其他页面已修改配图且结果与本次提交不同时，接口返回 `CONFLICT`，`error.data` 为当前已发表的配图。用户可核对变化后再次保存。文件引用失效时，`INVALID_REFERENCE` 的 `error.data` 列出本次提交中失效的 ID，便于复用有效的上传。
+
+配图的缩略图和大图按评价的当前可见状态授权，响应使用 `private, no-store`。移除的图片链接立即失效。
+
+提交配图时，操作日志的 `previousPhotoIds` 和 `photoIds` 分别记录保存前后按展示顺序排列的图片 ID。删除整条评价时，日志记录删除前的图片 ID，`photoIds` 为空数组。只修改评分或文字时，日志只记评分。
 
 ## 通知和邮件
 
@@ -228,7 +238,7 @@ approved ──> cancelled | revoked
 
 - 统一身份认证（OIDC 或 OAuth2）登录，授权码 + PKCE；本地密码只给应急管理员，用 argon2id 保存。细节见 [sso.md](sso.md)；
 - 会话令牌由 `HttpOnly`、`SameSite=Lax` Cookie 携带，数据库存其哈希。HTTPS 站点另设 `Secure`。修改数据的 API 请求检查来源（`Origin`，缺少时检查 `Sec-Fetch-Site`）。已登录会话的写请求还须发送 `X-CSRF-Token`，本地密码登录接口豁免此请求头；
-- 按用户（未登录按地址）每分钟限流，计数在各 api 进程的内存里；登录的失败次数、AI 预约助手和测试邮件的每小时上限记在数据库的 `rate_limits` 表里，多个 api 进程共用；
+- 按用户（未登录按地址）每分钟限流，计数在各 api 进程的内存里。登录失败次数、AI 预约助手和测试邮件的每小时用量，以及评价图片的 24 小时上传次数，都记在数据库的 `rate_limits` 表里，由多个 api 进程共用。
 - 其余见 [operations.md](operations.md#安全)。
 
 ## AI 预约助手

@@ -3,6 +3,7 @@ import {
   AdminReviewPage,
   AdminReviewQuery,
   BookingOut,
+  CreatedId,
   Id,
   ModerateRequest,
   Ok,
@@ -13,8 +14,17 @@ import {
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { AppContext } from '../../context.ts';
+import { photoUpload } from '../../http/openapi.ts';
 import { actorOf, requireAuth } from '../../http/request.ts';
-import { adminReviews, deleteReview, moderateReview, roomReviews, saveReview } from './service.ts';
+import { uploadedImage } from '../files/photos.ts';
+import {
+  adminReviews,
+  deleteReview,
+  moderateReview,
+  roomReviews,
+  saveReview,
+  stageReviewPhoto,
+} from './service.ts';
 
 const IdParams = z.object({ id: Id });
 
@@ -26,6 +36,11 @@ export function reviewRoutes(ctx: AppContext): FastifyPluginAsyncZod {
         schema: { params: IdParams, querystring: RoomReviewQuery, response: { 200: RoomReviews } },
       },
       async (req) => roomReviews(ctx.db, requireAuth(req).user.id, req.params.id, req.query),
+    );
+    app.post(
+      '/bookings/:id/review/photos',
+      { config: photoUpload, schema: { params: IdParams, response: { 200: CreatedId } } },
+      async (req) => stageReviewPhoto(ctx, actorOf(req), req.params.id, await uploadedImage(req)),
     );
     app.put(
       '/bookings/:id/review',

@@ -1,13 +1,16 @@
-import type {
-  AttendanceRecord,
-  BookingOut,
-  BookingPage,
-  BookingStatus,
-  ItemResults,
-  ReviewInput,
+import {
+  PHOTO_UPLOAD_FIELD,
+  ReviewPhotoIds,
+  type AttendanceRecord,
+  type BookingOut,
+  type BookingPage,
+  type BookingStatus,
+  type ItemResults,
+  type ReviewInput,
 } from '@rooms/shared/contracts';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api } from '../../lib/api.ts';
+import { useRef } from 'react';
+import { api, isApiError } from '../../lib/api.ts';
 import { bookingKeys } from '../booking/api.ts';
 import { notificationKeys } from '../notifications/api.ts';
 import { roomKeys } from '../rooms/api.ts';
@@ -91,14 +94,54 @@ export function useCheckIn(success: string) {
   });
 }
 
-export function useSaveReview(success: string) {
+export function useSaveReview(id: string, success: string) {
   const refresh = useRefresh();
-  return useMutation({
-    mutationFn: ({ id, review }: { id: string; review: ReviewInput }) =>
-      api.put<BookingOut>(`/bookings/${id}/review`, review),
-    meta: { success },
+  const staged = useRef(new WeakMap<File, string>());
+  const save = useMutation({
+    mutationFn: async ({
+      review,
+      photos,
+    }: {
+      review: ReviewInput;
+      photos: (File | string)[] | undefined;
+    }) => {
+      const path = `/bookings/${id}/review`;
+      if (!photos) return api.put<BookingOut>(path, review);
+      const photoIds: string[] = [];
+      for (const photo of photos) {
+        if (typeof photo === 'string') {
+          photoIds.push(photo);
+          continue;
+        }
+        let fileId = staged.current.get(photo);
+        if (!fileId) {
+          const form = new FormData();
+          form.append(PHOTO_UPLOAD_FIELD, photo);
+          const uploaded = await api.post<{ id: string }>(`${path}/photos`, form);
+          fileId = uploaded.id;
+          staged.current.set(photo, fileId);
+        }
+        photoIds.push(fileId);
+      }
+      try {
+        return await api.put<BookingOut>(path, { ...review, photoIds });
+      } catch (err) {
+        if (isApiError(err, 'INVALID_REFERENCE')) {
+          const rejected = ReviewPhotoIds.safeParse(err.data);
+          const invalidIds = rejected.success ? rejected.data : photoIds;
+          for (const [index, photo] of photos.entries()) {
+            if (typeof photo !== 'string' && invalidIds.includes(photoIds[index]!)) {
+              staged.current.delete(photo);
+            }
+          }
+        }
+        throw err;
+      }
+    },
+    meta: { success, quietErrors: true },
     onSuccess: refresh,
   });
+  return { save, stagedId: (file: File) => staged.current.get(file) };
 }
 
 export function useDeleteReview(success: string) {

@@ -1,5 +1,5 @@
 import type { SwaggerTransformObject } from '@fastify/swagger';
-import { CsvUploadBody, RoomPhotoMediaType, RoomPhotoUploadBody } from '@rooms/shared/contracts';
+import { CsvUploadBody, PhotoMediaType, PhotoUploadBody } from '@rooms/shared/contracts';
 import type { FastifyContextConfig, FastifySchema } from 'fastify';
 import { jsonSchemaTransform } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -16,7 +16,7 @@ function fileSchema(fields: FastifySchema): FastifyContextConfig {
   };
 }
 
-function upload(form: typeof CsvUploadBody | typeof RoomPhotoUploadBody, contentType?: string) {
+function upload(form: typeof CsvUploadBody | typeof PhotoUploadBody, contentType?: string) {
   return fileSchema({
     consumes: ['multipart/form-data'],
     body: form.meta({
@@ -30,7 +30,7 @@ function upload(form: typeof CsvUploadBody | typeof RoomPhotoUploadBody, content
 }
 
 export const csvUpload = upload(CsvUploadBody);
-export const photoUpload = upload(RoomPhotoUploadBody, RoomPhotoMediaType.options.join(', '));
+export const photoUpload = upload(PhotoUploadBody, PhotoMediaType.options.join(', '));
 
 /** Add transport details to the published document after Fastify generates its operations. */
 export function describeOperations(

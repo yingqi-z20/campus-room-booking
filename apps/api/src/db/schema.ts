@@ -6,6 +6,7 @@
 import type { OutcomeReason, Slot, WeeklySlots } from '@rooms/shared';
 import { sql } from 'drizzle-orm';
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   check,
@@ -259,6 +260,12 @@ export const files = pgTable('files', {
   bytes: integer().notNull(),
   createdBy: userRef(),
   createdAt: createdAt(),
+  /** A staged review upload can be claimed only by this booking. Cleared on publication. */
+  pendingReviewBookingId: uuid().references((): AnyPgColumn => bookings.id, {
+    onDelete: 'set null',
+  }),
+  /** Starts the cleanup grace period again when a review attaches or removes a photo. */
+  reviewLinkChangedAt: tz(),
 });
 
 export const rooms = pgTable(
@@ -626,6 +633,24 @@ export const reviews = pgTable(
     index().on(t.roomId, t.createdAt.desc().nullsFirst()),
     // Administrators' review lists, newest first.
     index('reviews_recent').on(t.createdAt.desc().nullsFirst(), t.bookingId.desc().nullsFirst()),
+  ],
+);
+
+export const reviewPhotos = pgTable(
+  'review_photos',
+  {
+    bookingId: uuid()
+      .notNull()
+      .references(() => reviews.bookingId, { onDelete: 'cascade' }),
+    fileId: uuid()
+      .notNull()
+      .unique()
+      .references(() => files.id),
+    position: smallint().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.bookingId, t.position] }),
+    check('review_photos_position', sql`${t.position} between 0 and 2`),
   ],
 );
 

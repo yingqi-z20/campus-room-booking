@@ -3,11 +3,10 @@ import type { AppContext } from '../../context.ts';
 import { sql, type Tx } from '../../db/client.ts';
 import type { Actor } from '../../http/request.ts';
 import { AppError } from '../../lib/errors.ts';
-import { uuidv7 } from '../../lib/ids.ts';
 import { assertRoomAccess, roomPredicate } from '../access/access.ts';
 import { audit } from '../audit/audit.ts';
-import { processPhoto, removeImage, storeImage } from '../files/images.ts';
-import { loadGallery, photoUrls } from './queries.ts';
+import { photoUrls, storePhotoUpload } from '../files/photos.ts';
+import { loadGallery } from './queries.ts';
 
 async function assertEditable(ctx: AppContext, actor: Actor, roomId: string) {
   const room = await ctx.db.one<{ allowed: boolean }>(sql`
@@ -36,24 +35,12 @@ async function storeUpload(
   upload: Buffer,
   link: (tx: Tx, fileId: string, departmentId: string) => Promise<void>,
 ): Promise<string> {
-  const image = await processPhoto(upload);
-  const fileId = uuidv7();
-  const dir = ctx.config.uploads.dir;
-  await storeImage(dir, fileId, image);
-  try {
-    await ctx.db.tx(async (tx) => {
+  return storePhotoUpload(ctx, actor, 'room_photo', upload, {
+    link: async (tx, id) => {
       const departmentId = await lockEditable(tx, actor, roomId);
-      await tx.query(sql`
-        insert into files (id, kind, sha256, width, height, bytes, created_by)
-        values (${fileId}, 'room_photo', ${image.sha256}, ${image.width}, ${image.height},
-                ${image.variants.large.length}, ${actor.userId})`);
-      await link(tx, fileId, departmentId);
-    });
-  } catch (err) {
-    await removeImage(dir, fileId);
-    throw err;
-  }
-  return fileId;
+      await link(tx, id, departmentId);
+    },
+  });
 }
 
 /** Adds a photo at the end of the room's gallery (at most MAX_GALLERY_PHOTOS). */

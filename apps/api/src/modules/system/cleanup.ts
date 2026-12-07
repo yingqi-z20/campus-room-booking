@@ -73,22 +73,23 @@ export async function cleanup(ctx: AppContext): Promise<Record<string, number>> 
     sql`delete from sessions
         where expires_at < app_now() or last_seen_at < app_now() - make_interval(secs => ${idleSeconds})`,
   );
-  // Counter windows are at most an hour long.
+  // The longest counter window is the daily review photo allowance.
   const rateLimits = await deleted(
     db,
-    sql`delete from rate_limits where window_start < app_now() - interval '1 day'`,
+    sql`delete from rate_limits where window_start < app_now() - interval '24 hours'`,
   );
   const mail = await deleted(
     db,
     sql`delete from email_outbox
         where status in ('sent', 'skipped', 'failed') and updated_at < app_now() - interval '90 days'`,
   );
-  // Replaced or removed room photos (rows first; the disk sweep below catches leftovers).
+  // Staged or detached photos. A review edit starts a new grace period for its removed files.
   const orphans = await db.query<{ id: string }>(sql`
     delete from files f
-    where f.created_at < app_now() - interval '1 day'
+    where coalesce(f.review_link_changed_at, f.created_at) < app_now() - interval '1 day'
       and not exists (select 1 from rooms r where r.photo_id = f.id)
       and not exists (select 1 from room_photos p where p.file_id = f.id)
+      and not exists (select 1 from review_photos p where p.file_id = f.id)
     returning f.id`);
   for (const f of orphans) await removeImage(ctx.config.uploads.dir, f.id);
   const strayFiles = await sweepPhotos(db, ctx.config.uploads.dir);

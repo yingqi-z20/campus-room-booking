@@ -14,13 +14,23 @@ import {
   QueryBool,
 } from './common.ts';
 import { Person } from './rooms.ts';
+import { MAX_REVIEW_PHOTOS, ReviewPhotos } from './photos.ts';
 
 export const Score = z.number().int().min(1).max(5);
+
+export const ReviewPhotoIds = z
+  .array(Id.toLowerCase())
+  .max(MAX_REVIEW_PHOTOS)
+  .refine((ids) => new Set(ids).size === ids.length);
 
 /** Reviews are anonymous to other users; the body may be empty. */
 export const ReviewInput = z.object({
   score: Score,
   body: LongText(1000).default(''),
+  /** Omit to keep the current photos. An empty list clears them. */
+  photoIds: ReviewPhotoIds.optional(),
+  /** When replacing photos, detect edits since the client saw this ordered list. */
+  expectedPhotoIds: ReviewPhotoIds.optional(),
 });
 export type ReviewInput = z.input<typeof ReviewInput>;
 
@@ -28,6 +38,7 @@ export type ReviewInput = z.input<typeof ReviewInput>;
 export const PublicReview = z.object({
   score: Score,
   body: z.string(),
+  photos: ReviewPhotos,
   createdAt: Instant,
   /** The reviewer is the viewer. */
   mine: z.boolean(),
@@ -53,6 +64,7 @@ export const AdminReview = z.object({
   reviewer: Person,
   score: Score,
   body: z.string(),
+  photos: ReviewPhotos,
   hidden: z.boolean(),
   /** The session was recorded as a no-show: the review is not shown or counted (until corrected). */
   noShow: z.boolean(),

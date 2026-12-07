@@ -6,7 +6,7 @@
 # 放在部署目录（compose.yaml 和 .env 所在的目录）里运行，不用停服务。每份备份是一个以时间命名的目录：
 #
 #   db.dump          数据库，pg_dump 自定义格式（restore.sh 用 pg_restore 恢复）
-#   uploads.tar.gz   上传的资源照片
+#   uploads.tar.gz   上传的资源照片和评价配图
 #   counts.txt       备份里每张表的行数（从 db.dump 本身数出来，恢复演练时核对）
 #   SHA256SUMS       以上文件的校验和
 #

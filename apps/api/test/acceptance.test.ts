@@ -393,6 +393,7 @@ describe('acceptance walk-through', () => {
       score: 3,
       body: '投影偏暗',
       hidden: false,
+      photos: [],
     });
     expect(await reviews()).toMatchObject({
       count: 1,

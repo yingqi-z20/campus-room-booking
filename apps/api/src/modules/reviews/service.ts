@@ -16,8 +16,60 @@ import { decodeCursor, encodeCursor } from '../../lib/cursor.ts';
 import { AppError } from '../../lib/errors.ts';
 import { assertRoomAccess, recheckRoomAccess, roomPredicate } from '../access/access.ts';
 import { audit } from '../audit/audit.ts';
+import { rateHit } from '../auth/rate-limit.ts';
 import { getBooking } from '../bookings/queries.ts';
+import { photoUrls, storePhotoUpload } from '../files/photos.ts';
+import { clearReviewPhotos, replaceReviewPhotos, reviewPhotoIds } from './photos.ts';
 import { visibleReview } from './visible.ts';
+
+export const REVIEW_PHOTO_UPLOADS_PER_DAY = 24;
+
+async function reviewableBooking(q: Queryable, userId: string, bookingId: string, lock: boolean) {
+  const b = await q.one<{
+    user_id: string;
+    room_id: string;
+    department_id: string;
+    status: string;
+    ended: boolean;
+    attendance: string | null;
+  }>(sql`
+    select b.user_id, b.room_id, r.department_id, b.status, b.ends_at <= app_now() as ended,
+           b.attendance
+    from bookings b join rooms r on r.id = b.room_id
+    where b.id = ${bookingId} ${lock ? sql`for no key update of b` : sql``}`);
+  if (!b || b.user_id !== userId) throw new AppError('NOT_FOUND');
+  if (b.status !== 'approved' || !b.ended || b.attendance === 'no_show') {
+    throw new AppError('REVIEW_NOT_ALLOWED');
+  }
+  return b;
+}
+
+export async function stageReviewPhoto(
+  ctx: AppContext,
+  actor: Actor,
+  bookingId: string,
+  upload: Buffer,
+) {
+  await reviewableBooking(ctx.db, actor.userId, bookingId, false);
+  const id = await storePhotoUpload(ctx, actor, 'review_photo', upload, {
+    reserveQuota: () =>
+      ctx.db.tx(async (tx) => {
+        const attempts = await rateHit(tx, `review-photo:${actor.userId}`, 86_400_000);
+        if (attempts > REVIEW_PHOTO_UPLOADS_PER_DAY) {
+          throw new AppError('REVIEW_PHOTO_UPLOAD_LIMIT', {
+            params: { max: REVIEW_PHOTO_UPLOADS_PER_DAY },
+          });
+        }
+      }),
+    link: async (tx, fileId) => {
+      await reviewableBooking(tx, actor.userId, bookingId, true);
+      await tx.query(
+        sql`update files set pending_review_booking_id = ${bookingId} where id = ${fileId}`,
+      );
+    },
+  });
+  return { id };
+}
 
 /**
  * Reviews a session that took place: approved, ended, and not a no-show. One review per
@@ -30,34 +82,29 @@ export async function saveReview(
   input: z.output<typeof ReviewInput>,
 ) {
   await ctx.db.tx(async (tx) => {
-    const b = await tx.one<{
-      user_id: string;
-      room_id: string;
-      department_id: string;
-      status: string;
-      ended: boolean;
-      attendance: string | null;
-    }>(sql`
-      select b.user_id, b.room_id, r.department_id, b.status, b.ends_at <= app_now() as ended,
-             b.attendance
-      from bookings b join rooms r on r.id = b.room_id
-      where b.id = ${bookingId} for no key update of b`);
-    if (!b || b.user_id !== actor.userId) throw new AppError('NOT_FOUND');
-    if (b.status !== 'approved' || !b.ended || b.attendance === 'no_show') {
-      throw new AppError('REVIEW_NOT_ALLOWED');
-    }
+    const b = await reviewableBooking(tx, actor.userId, bookingId, true);
     const saved = await tx.one<{ created: boolean }>(sql`
       insert into reviews (booking_id, user_id, room_id, score, body)
       values (${bookingId}, ${actor.userId}, ${b.room_id}, ${input.score}, ${input.body})
       on conflict (booking_id) do update set score = excluded.score, body = excluded.body
       returning (xmax = 0) as created`);
+    const photoChange =
+      input.photoIds === undefined
+        ? undefined
+        : await replaceReviewPhotos(
+            tx,
+            actor.userId,
+            bookingId,
+            input.photoIds,
+            input.expectedPhotoIds,
+          );
     await audit(tx, actor, {
       action: saved?.created ? 'review.create' : 'review.update',
       targetType: 'booking',
       targetId: bookingId,
       roomId: b.room_id,
       departmentId: b.department_id,
-      data: { score: input.score },
+      data: { score: input.score, ...photoChange },
     });
   });
   return getBooking(ctx.db, actor.userId, bookingId);
@@ -74,12 +121,14 @@ export async function deleteReview(ctx: AppContext, actor: Actor, bookingId: str
       where booking_id = ${bookingId} and user_id = ${actor.userId} for update`);
     if (!review) throw new AppError('NOT_FOUND');
     if (review.hidden) throw new AppError('REVIEW_HIDDEN');
+    const previousPhotoIds = await clearReviewPhotos(tx, bookingId);
     await tx.query(sql`delete from reviews where booking_id = ${bookingId}`);
     await audit(tx, actor, {
       action: 'review.delete',
       targetType: 'booking',
       targetId: bookingId,
       roomId: review.room_id,
+      data: { previousPhotoIds, photoIds: [] },
     });
   });
 }
@@ -101,8 +150,9 @@ export async function roomReviews(
       body: string;
       created_at: Date;
       mine: boolean;
+      photo_ids: string[];
     }>(sql`
-      select v.booking_id, v.score, v.body, v.created_at, v.user_id = ${viewerId} as mine
+      select v.booking_id, v.score, v.body, v.created_at, v.user_id = ${viewerId} as mine, ${reviewPhotoIds}
       from reviews v
       where v.room_id = ${roomId} and ${visibleReview('v')}
         ${after ? sql`and (v.created_at, v.booking_id) < (${after.at}, ${after.id})` : sql``}
@@ -121,6 +171,7 @@ export async function roomReviews(
     items: page.map((r): PublicReview => ({
       score: r.score,
       body: r.body,
+      photos: r.photo_ids.map(photoUrls),
       createdAt: r.created_at.toISOString(),
       mine: r.mine,
     })),
@@ -134,6 +185,7 @@ export async function roomReviews(
 
 interface AdminRow {
   booking_id: string;
+  photo_ids: string[];
   room: AdminReview['room'];
   day: string;
   start_min: number;
@@ -151,7 +203,7 @@ interface AdminRow {
 }
 
 const ADMIN_SELECT = sql`
-  select v.booking_id,
+  select v.booking_id, ${reviewPhotoIds},
          json_build_object('id', r.id, 'code', r.code, 'name', r.name, 'nameEn', r.name_en) as room,
          b.day, b.start_min, b.end_min,
          json_build_object('id', u.id, 'name', u.name, 'username', u.username) as reviewer,
@@ -175,6 +227,7 @@ function toAdmin(r: AdminRow): AdminReview {
     reviewer: r.reviewer,
     score: r.score,
     body: r.body,
+    photos: r.photo_ids.map(photoUrls),
     hidden: r.hidden,
     noShow: r.no_show,
     moderation: r.moderated_at

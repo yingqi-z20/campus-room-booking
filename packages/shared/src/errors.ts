@@ -23,7 +23,7 @@ export const ERROR_STATUS = {
   IDEMPOTENCY_MISMATCH: 422,
   RATE_LIMITED: 429,
   INTERNAL: 500,
-  /** Lock wait timed out under contention; safe to retry with the same key. */
+  /** A database operation timed out or photo processing is at capacity. The request can be retried. */
   BUSY: 503,
   FEATURE_DISABLED: 503,
   UPSTREAM_FAILED: 502,
@@ -74,6 +74,7 @@ export const ERROR_STATUS = {
 
   // Files
   INVALID_IMAGE: 400,
+  REVIEW_PHOTO_UPLOAD_LIMIT: 429,
   /** The room already has the most gallery photos it may have. */
   GALLERY_FULL: 409,
 } as const;

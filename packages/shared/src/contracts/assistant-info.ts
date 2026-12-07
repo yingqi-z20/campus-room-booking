@@ -110,7 +110,7 @@ export const AssistantInfoRoom = RoomDetail.pick({
   photos: z.array(RoomPhoto).optional(),
   reviews: RoomReviews.pick({ histogram: true })
     .extend({
-      items: z.array(PublicReview.omit({ mine: true })),
+      items: z.array(PublicReview.pick({ score: true, body: true, createdAt: true })),
     })
     .optional(),
   calendar: z

@@ -14,14 +14,12 @@ import {
   RoomListQuery,
   RoomPage,
   RoomPhoto,
-  RoomPhotoMediaType,
   UpdateRoomRequest,
   UpdateRoomResponse,
   UpdateRulesRequest,
   UpdateRulesResponse,
 } from '@rooms/shared/contracts';
 import { WEB_PATHS } from '@rooms/shared';
-import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import QRCode from 'qrcode';
 import { z } from 'zod';
@@ -32,6 +30,7 @@ import { actorOf, requireAuth } from '../../http/request.ts';
 import { AppError } from '../../lib/errors.ts';
 import { roomPredicate } from '../access/access.ts';
 import { openImage, VARIANTS, type Variant } from '../files/images.ts';
+import { authorizePhotoRead, uploadedImage } from '../files/photos.ts';
 import {
   addGalleryPhoto,
   clearRoomPhoto,
@@ -48,15 +47,6 @@ const FileParams = z.object({
   id: Id,
   variant: z.enum(VARIANTS.map((v) => `${v}.webp`) as ['large.webp', 'thumb.webp']),
 });
-
-/** The one image of a multipart upload. */
-async function uploadedImage(req: FastifyRequest): Promise<Buffer> {
-  if (!req.isMultipart()) throw new AppError('UNSUPPORTED_MEDIA_TYPE');
-  const part = await req.file();
-  if (!part) throw new AppError('BAD_REQUEST');
-  if (!RoomPhotoMediaType.safeParse(part.mimetype).success) throw new AppError('INVALID_IMAGE');
-  return part.toBuffer();
-}
 
 /** The URL printed as the room's check-in QR code. */
 export const checkinUrl = (ctx: AppContext, roomId: string, token: string) =>
@@ -112,15 +102,18 @@ export function roomRoutes(ctx: AppContext): FastifyPluginAsyncZod {
       '/files/:id/:variant',
       { config: fileDownload('image/webp'), schema: { params: FileParams } },
       async (req, reply) => {
-        requireAuth(req);
+        const viewer = requireAuth(req).user.id;
+        const kind = await authorizePhotoRead(ctx.db, viewer, req.params.id);
         const variant = req.params.variant.replace(/\.webp$/, '') as Variant;
         const file = await openImage(ctx.config.uploads.dir, req.params.id, variant);
         if (!file) throw new AppError('NOT_FOUND');
-        // File ids are never reused, so the content behind a URL never changes.
         return reply
           .type('image/webp')
           .header('content-length', file.size)
-          .header('cache-control', 'private, max-age=31536000, immutable')
+          .header(
+            'cache-control',
+            kind === 'review_photo' ? 'private, no-store' : 'private, max-age=31536000, immutable',
+          )
           .send(file.stream);
       },
     );

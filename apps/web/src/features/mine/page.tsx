@@ -11,22 +11,16 @@ import { useTitle } from '../../lib/hooks.ts';
 import { useCampusNow, type CampusNow } from '../../lib/now.ts';
 import { AttendanceBadge, Badge, StatusBadge } from '../../ui/badge.tsx';
 import { Button, cn, LinkButton } from '../../ui/button.tsx';
-import { ConfirmDialog, Modal } from '../../ui/dialog.tsx';
-import { Checkbox, Field, RowCheckbox, Segmented, Select, Textarea } from '../../ui/field.tsx';
+import { ConfirmDialog } from '../../ui/dialog.tsx';
+import { Checkbox, RowCheckbox, Segmented, Select } from '../../ui/field.tsx';
 import { Card, EmptyState, ErrorState, Loading, Notice, PageHeader } from '../../ui/layout.tsx';
-import { StarInput, Stars } from '../../ui/stars.tsx';
+import { ReviewPhotos } from '../../ui/review-photos.tsx';
+import { Stars } from '../../ui/stars.tsx';
 import { Pager } from '../../ui/table.tsx';
 import type { SubmittedState } from '../booking/compose-page.tsx';
-import {
-  useCancelBookings,
-  useCheckIn,
-  useDeleteReview,
-  useMyAttendance,
-  useMyBookings,
-  useSaveReview,
-  type When,
-} from './api.ts';
+import { useCancelBookings, useCheckIn, useMyAttendance, useMyBookings, type When } from './api.ts';
 import { checkinView } from './checkin.ts';
+import { ReviewDialog } from './review-dialog.tsx';
 
 const WHENS = ['upcoming', 'past', 'all'] as const satisfies readonly When[];
 
@@ -388,16 +382,19 @@ function BookingItem({
             <p className="mt-1 text-xs leading-relaxed break-words text-muted">{outcome}</p>
           ) : null}
           {b.review ? (
-            <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
-              <Stars
-                value={b.review.score}
-                label={t('mine.review.scoreOption', { count: b.review.score })}
-              />
-              {b.review.body ? <span className="min-w-0 truncate">{b.review.body}</span> : null}
-              {b.review.hidden ? (
-                <span className="text-warm-ink">{t('mine.list.reviewHidden')}</span>
-              ) : null}
-            </div>
+            <>
+              <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+                <Stars
+                  value={b.review.score}
+                  label={t('mine.review.scoreOption', { count: b.review.score })}
+                />
+                {b.review.body ? <span className="min-w-0 truncate">{b.review.body}</span> : null}
+                {b.review.hidden ? (
+                  <span className="text-warm-ink">{t('mine.list.reviewHidden')}</span>
+                ) : null}
+              </div>
+              <ReviewPhotos photos={b.review.photos} />
+            </>
           ) : null}
         </div>
 
@@ -461,88 +458,5 @@ function BookingItem({
         </div>
       </div>
     </li>
-  );
-}
-
-function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClose: () => void }) {
-  const { t } = useI18n();
-  const format = useFormat();
-  const [score, setScore] = useState(booking.review?.score ?? 0);
-  const [body, setBody] = useState(booking.review?.body ?? '');
-  const save = useSaveReview(t('mine.review.saved'));
-  const remove = useDeleteReview(t('mine.review.removed'));
-  const busy = save.isPending || remove.isPending;
-  const submit = () => {
-    if (score < 1 || busy) return;
-    save.mutate({ id: booking.id, review: { score, body: body.trim() } }, { onSuccess: onClose });
-  };
-  return (
-    <Modal
-      open
-      onOpenChange={(open) => {
-        if (!open && !busy) onClose();
-      }}
-      title={t('mine.review.title')}
-      description={`${booking.room.code} ${format.name(booking.room)} · ${format.shortDay(booking.day)} ${format.span(booking)}`}
-      footer={
-        <>
-          {booking.review && !booking.review.hidden ? (
-            <Button
-              variant="quiet"
-              className="mr-auto text-danger hover:text-danger"
-              loading={remove.isPending}
-              disabled={busy}
-              onClick={() => remove.mutate(booking.id, { onSuccess: onClose })}
-            >
-              {t('mine.review.remove')}
-            </Button>
-          ) : null}
-          <Button variant="quiet" disabled={busy} onClick={onClose}>
-            {t('common.actions.cancel')}
-          </Button>
-          <Button
-            variant="primary"
-            disabled={score < 1 || busy}
-            loading={save.isPending}
-            onClick={submit}
-          >
-            {t('common.actions.save')}
-          </Button>
-        </>
-      }
-    >
-      <form
-        className="flex flex-col gap-4"
-        onSubmit={(e) => {
-          e.preventDefault();
-          submit();
-        }}
-      >
-        {booking.review?.hidden ? (
-          <p className="text-sm text-warm-ink">{t('mine.review.hidden')}</p>
-        ) : null}
-        <div>
-          <p className="mb-1.5 text-sm font-medium text-ink">{t('mine.review.score')}</p>
-          <StarInput
-            value={score}
-            onChange={setScore}
-            label={t('mine.review.score')}
-            optionLabel={(n) => t('mine.review.scoreOption', { count: n })}
-          />
-        </div>
-        <Field label={t('mine.review.body')} hint={t('mine.review.bodyHint')}>
-          {(control) => (
-            <Textarea
-              {...control}
-              rows={4}
-              maxLength={1000}
-              value={body}
-              placeholder={t('mine.review.bodyPlaceholder')}
-              onChange={(e) => setBody(e.target.value)}
-            />
-          )}
-        </Field>
-      </form>
-    </Modal>
   );
 }

@@ -9,6 +9,8 @@ import type { z } from 'zod';
 import { sql, type Queryable } from '../../db/client.ts';
 import { AppError } from '../../lib/errors.ts';
 import { roomPredicate } from '../access/access.ts';
+import { photoUrls } from '../files/photos.ts';
+import { reviewPhotoIds } from '../reviews/photos.ts';
 import { matchingRoomIds, roomCodeKey } from '../rooms/codes.ts';
 
 interface Row {
@@ -41,6 +43,7 @@ interface Row {
   score: number | null;
   body: string | null;
   hidden: boolean | null;
+  photo_ids: string[];
 }
 
 export const BOOKING_SELECT = sql`
@@ -49,7 +52,7 @@ export const BOOKING_SELECT = sql`
          b.checkin_mode, b.checkin_opens_at, b.checkin_closes_at, b.attendance,
          b.checked_in_at, b.created_at, r.id as room_id, r.code as room_code,
          r.name as room_name, r.name_en as room_name_en, u.id as user_id,
-         u.name as user_name, u.username, v.score, v.body, v.hidden
+         u.name as user_name, u.username, v.score, v.body, v.hidden, ${reviewPhotoIds}
   from bookings b
   join booking_batches bb on bb.id = b.batch_id
   join rooms r on r.id = b.room_id
@@ -84,7 +87,14 @@ export function toBooking(r: Row): BookingOut {
       checkedInAt: iso(r.checked_in_at),
     },
     review:
-      r.score === null ? null : { score: r.score, body: r.body ?? '', hidden: r.hidden ?? false },
+      r.score === null
+        ? null
+        : {
+            score: r.score,
+            body: r.body ?? '',
+            hidden: r.hidden ?? false,
+            photos: r.photo_ids.map(photoUrls),
+          },
     applicant: { id: r.user_id, name: r.user_name, username: r.username },
     createdAt: r.created_at.toISOString(),
   };

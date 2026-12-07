@@ -5,6 +5,7 @@ import { Badge } from '../../ui/badge.tsx';
 import { Button } from '../../ui/button.tsx';
 import { Card, EmptyState, ErrorState, Loading } from '../../ui/layout.tsx';
 import { Stars } from '../../ui/stars.tsx';
+import { ReviewPhotos } from '../../ui/review-photos.tsx';
 import { useRoomReviews } from './api.ts';
 
 const oneDecimal = (n: number) => Math.round(n * 10) / 10;
@@ -90,6 +91,7 @@ export function RoomReviewsCard({ roomId }: { roomId: string }) {
                       {review.body}
                     </p>
                   ) : null}
+                  <ReviewPhotos photos={review.photos} />
                 </li>
               ))}
             </ul>

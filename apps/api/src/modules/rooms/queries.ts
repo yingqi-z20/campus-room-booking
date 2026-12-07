@@ -16,6 +16,7 @@ import type { NamedRef } from '@rooms/shared/contracts';
 import { sql, type Queryable } from '../../db/client.ts';
 import { AppError } from '../../lib/errors.ts';
 import { roomPredicate } from '../access/access.ts';
+import { photoUrls } from '../files/photos.ts';
 import { roomRatingJoin, type PublicRatingRow } from '../reviews/visible.ts';
 import { loadScheduleBook } from '../schedule/book.ts';
 import { keyedRoomCodes, matchingRoomIds, roomCodeKey } from './codes.ts';
@@ -85,11 +86,6 @@ export async function loadRooms(
   return new Map(rows.map((r) => [r.id, r]));
 }
 
-export const photoUrls = (id: string): RoomPhoto => ({
-  id,
-  thumb: `api/v1/files/${id}/thumb.webp`,
-  large: `api/v1/files/${id}/large.webp`,
-});
 export const photoOf = (id: string | null): RoomPhoto | null => (id ? photoUrls(id) : null);
 
 /** Contacts listed per room, at most (a department may have many administrators). */

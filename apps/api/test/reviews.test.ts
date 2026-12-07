@@ -7,17 +7,31 @@ import type {
   RoomReviews,
   StatsOverview,
 } from '@rooms/shared/contracts';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { access } from 'node:fs/promises';
+import sharp from 'sharp';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from '../src/db/client.ts';
 import { scanNoShows } from '../src/modules/attendance/service.ts';
-import { API, errorCode, lockWaiters, signIn, type SignedIn, type TestApp } from './support/app.ts';
+import * as images from '../src/modules/files/images.ts';
+import { REVIEW_PHOTO_UPLOADS_PER_DAY, stageReviewPhoto } from '../src/modules/reviews/service.ts';
+import { cleanup } from '../src/modules/system/cleanup.ts';
+import {
+  API,
+  TEST_BASE,
+  errorCode,
+  lockWaiters,
+  multipart,
+  signIn,
+  type SignedIn,
+  type TestApp,
+} from './support/app.ts';
 import { book, createBookingApp, createWorld, decide, NOW, type World } from './support/world.ts';
 
 let t: TestApp;
 let w: World;
 
 beforeAll(async () => {
-  t = await createBookingApp();
+  t = await createBookingApp({ UPLOAD_MAX_MB: '0.01' });
   w = await createWorld(t);
 });
 afterEach(async () => {
@@ -35,6 +49,25 @@ async function used(who: SignedIn, roomId: string, day: string): Promise<string>
 
 const review = (who: SignedIn, id: string, body: Record<string, unknown>) =>
   who.client.put(`${API}/bookings/${id}/review`, body);
+
+function upload(who: SignedIn, booking: string, data: Buffer, type = 'image/png') {
+  const form = multipart(type, data, 'private-filename', 'photo');
+  return who.client.post(`${API}/bookings/${booking}/review/photos`, form.payload, form.headers);
+}
+
+async function stage(who: SignedIn, booking: string, format: 'png' | 'jpeg' | 'webp' = 'png') {
+  const data = await sharp({
+    create: { width: 60, height: 40, channels: 3, background: '#526040' },
+  })
+    .withMetadata({ orientation: 6 })
+    .toFormat(format)
+    .toBuffer();
+  const res = await upload(who, booking, data, `image/${format}`);
+  expect(res.statusCode, res.body).toBe(200);
+  return res.json<{ id: string }>().id;
+}
+
+const thumb = (id: string) => `${API}/files/${id}/thumb.webp`;
 
 describe('reviews', () => {
   it('pages rooms by public rating and keeps their cards consistent during moderation', async () => {
@@ -105,6 +138,7 @@ describe('reviews', () => {
       score: 4,
       body: '安静，投影清晰\n就是有点冷',
       hidden: false,
+      photos: [],
     });
     expect((await review(alice, a, { score: 5, body: '' })).json<BookingOut>().review?.score).toBe(
       5,
@@ -158,6 +192,255 @@ describe('reviews', () => {
     await t.tdb.setClock('2026-12-11T03:00:00Z');
     await scanNoShows(t.ctx);
     expect(errorCode(await review(user, id, { score: 3 }))).toBe('REVIEW_NOT_ALLOWED');
+    expect(errorCode(await upload(user, id, Buffer.from('unused')))).toBe('REVIEW_NOT_ALLOWED');
+  });
+
+  it('publishes up to three owned photos in order, preserving an entire review on failure', async () => {
+    const room = await w.room();
+    const author = await signIn(t);
+    const reader = await signIn(t);
+    const id = await used(author, room, '2026-12-08');
+    const other = await used(author, room, '2026-12-09');
+    const readersBooking = await used(reader, room, '2026-12-10');
+    const bad = Buffer.from('not a picture');
+    expect(errorCode(await upload(author, id, bad))).toBe('REVIEW_NOT_ALLOWED');
+    await t.tdb.setClock('2026-12-10T03:00:00Z');
+    expect(errorCode(await upload(reader, id, bad))).toBe('NOT_FOUND');
+    expect(errorCode(await upload(author, id, bad))).toBe('INVALID_IMAGE');
+    expect(errorCode(await upload(author, id, bad, 'text/plain'))).toBe('INVALID_IMAGE');
+    expect(
+      errorCode(await upload(author, id, Buffer.alloc(t.ctx.config.uploads.maxBytes + 1))),
+    ).toBe('PAYLOAD_TOO_LARGE');
+    const form = new FormData();
+    for (const name of ['one.png', 'two.png'])
+      form.append('photo', new Blob(['image'], { type: 'image/png' }), name);
+    const multipartBody = new Response(form);
+    const multiple = await author.client.post(
+      `${API}/bookings/${id}/review/photos`,
+      Buffer.from(await multipartBody.arrayBuffer()),
+      { 'content-type': multipartBody.headers.get('content-type')! },
+    );
+    expect(errorCode(multiple)).toBe('PAYLOAD_TOO_LARGE');
+
+    const a = await stage(author, id, 'jpeg');
+    const b = await stage(author, id, 'png');
+    const c = await stage(author, id, 'webp');
+    const foreign = await stage(reader, readersBooking);
+    expect((await author.client.get(thumb(a))).statusCode).toBe(404);
+    expect((await reader.client.get(thumb(a))).statusCode).toBe(404);
+    expect(errorCode(await review(author, other, { score: 5, photoIds: [a] }))).toBe(
+      'INVALID_REFERENCE',
+    );
+    expect(
+      (await author.client.get(`${API}/bookings/${other}`)).json<BookingOut>().review,
+    ).toBeNull();
+    const ordered = [c, a, b];
+    const res = await review(author, id, { score: 4, photoIds: ordered });
+    expect(res.statusCode, res.body).toBe(200);
+    const saved = res.json<BookingOut>().review!;
+    expect(saved.photos.map((p) => p.id)).toEqual(ordered);
+    const list = (await reader.client.get(`${API}/rooms/${room}/reviews`)).json<RoomReviews>();
+    expect(list).toMatchObject({
+      count: 1,
+      average: 4,
+      histogram: [0, 0, 0, 1, 0],
+      items: [{ photos: saved.photos, mine: false }],
+    });
+    expect(JSON.stringify(list)).not.toContain(author.userId);
+    expect(JSON.stringify(list)).not.toContain('private-filename');
+    const large = await reader.client.get(`${TEST_BASE}/${saved.photos[1]!.large}`);
+    expect(large.headers['cache-control']).toBe('private, no-store');
+    expect(large.headers['content-type']).toBe('image/webp');
+    const metadata = await sharp(large.rawPayload).metadata();
+    expect(metadata).toMatchObject({ format: 'webp', width: 40, height: 60 });
+    expect(metadata.exif).toBeUndefined();
+    expect((await t.client().get(thumb(a))).statusCode).toBe(401);
+
+    for (const [ids, code] of [
+      [[a, b, c, foreign], 'VALIDATION_FAILED'],
+      [[a, a], 'VALIDATION_FAILED'],
+      [[a, foreign], 'INVALID_REFERENCE'],
+    ] as const) {
+      expect(
+        errorCode(await review(author, id, { score: 1, body: 'discarded', photoIds: ids })),
+      ).toBe(code);
+    }
+    expect((await author.client.get(`${API}/bookings/${id}`)).json<BookingOut>().review).toEqual(
+      saved,
+    );
+    // Older clients update just the stars and text.
+    expect((await review(author, id, { score: 3 })).json<BookingOut>().review?.photos).toEqual(
+      saved.photos,
+    );
+    const edit = { score: 3, photoIds: [b, c], expectedPhotoIds: ordered };
+    const edited = (await review(author, id, edit)).json<BookingOut>();
+    expect(edited.review?.photos.map((p) => p.id)).toEqual([b, c]);
+    expect((await review(author, id, edit)).statusCode).toBe(200);
+    const stale = await review(author, id, {
+      score: 1,
+      photoIds: [a, c],
+      expectedPhotoIds: ordered,
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toMatchObject({
+      error: { code: 'CONFLICT', data: edited.review?.photos },
+    });
+    expect((await author.client.get(`${API}/bookings/${id}`)).json<BookingOut>().review).toEqual(
+      edited.review,
+    );
+    expect((await reader.client.get(thumb(a))).statusCode).toBe(404);
+    const invalid = await review(author, id, { score: 5, photoIds: [a, b] });
+    expect(invalid.json()).toMatchObject({ error: { code: 'INVALID_REFERENCE', data: [a] } });
+    expect(
+      (await review(author, id, { score: 3, photoIds: [] })).json<BookingOut>().review?.photos,
+    ).toEqual([]);
+    const audit = await t.ctx.db.query(sql`
+      select action, data from audit_log where target_id = ${id} and action like 'review.%' order by id`);
+    expect(audit).toEqual([
+      { action: 'review.create', data: { score: 4, previousPhotoIds: [], photoIds: ordered } },
+      { action: 'review.update', data: { score: 3 } },
+      { action: 'review.update', data: { score: 3, previousPhotoIds: ordered, photoIds: [b, c] } },
+      { action: 'review.update', data: { score: 3, previousPhotoIds: [b, c], photoIds: [b, c] } },
+      { action: 'review.update', data: { score: 3, previousPhotoIds: [b, c], photoIds: [] } },
+    ]);
+  });
+
+  it('shares two processing slots across room and review photos and preserves quota when busy', async () => {
+    const room = await w.room();
+    const author = await signIn(t);
+    const other = await signIn(t);
+    const firstBooking = await used(author, room, '2026-12-08');
+    const otherBooking = await used(other, room, '2026-12-09');
+    await t.tdb.setClock('2026-12-09T03:00:00Z');
+    const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'white' } })
+      .png()
+      .toBuffer();
+    const form = multipart('image/png', png);
+    const cover = () =>
+      w.school.client.put(`${API}/admin/rooms/${room}/photo`, form.payload, form.headers);
+    const existing = await cover();
+    expect(existing.statusCode, existing.body).toBe(200);
+    const photoId = existing.json<{ photo: { id: string } }>().photo.id;
+
+    const resume = Promise.withResolvers<void>();
+    const processPhoto = images.processPhoto;
+    const hold = async (input: Buffer) => {
+      await resume.promise;
+      return processPhoto(input);
+    };
+    const decoding = vi
+      .spyOn(images, 'processPhoto')
+      .mockImplementationOnce(hold)
+      .mockImplementationOnce(hold);
+    const active = Promise.all([
+      w.school.client.post(`${API}/admin/rooms/${room}/gallery`, form.payload, form.headers),
+      upload(author, firstBooking, png),
+    ]);
+    try {
+      await vi.waitFor(() => expect(decoding).toHaveBeenCalledTimes(2));
+      const rejected = await upload(other, otherBooking, png);
+      expect(rejected.statusCode).toBe(503);
+      expect(errorCode(rejected)).toBe('BUSY');
+      expect(errorCode(await cover())).toBe('BUSY');
+      // A body that passed the early capacity check must be checked again before charging quota.
+      await expect(
+        stageReviewPhoto(
+          t.ctx,
+          { userId: other.userId, ip: other.client.ip, requestId: 'test', locale: 'zh-CN' },
+          otherBooking,
+          png,
+        ),
+      ).rejects.toMatchObject({ code: 'BUSY' });
+      expect(decoding).toHaveBeenCalledTimes(2);
+      const key = `review-photo:${other.userId}`;
+      expect(
+        await t.ctx.db.one(sql`select count from rate_limits where key = ${key}`),
+      ).toBeUndefined();
+      expect((await other.client.get(thumb(photoId))).statusCode).toBe(200);
+    } finally {
+      resume.resolve();
+      decoding.mockRestore();
+      await active;
+    }
+    expect((await active).map((r) => r.statusCode)).toEqual([200, 200]);
+    expect((await upload(other, otherBooking, png)).statusCode).toBe(200);
+  });
+
+  it('reserves the last daily photo upload across bookings before decoding', async () => {
+    const room = await w.room();
+    const author = await signIn(t);
+    const reader = await signIn(t);
+    const first = await used(author, room, '2026-12-08');
+    const second = await used(author, room, '2026-12-09');
+    const other = await used(reader, room, '2026-12-10');
+    await t.tdb.setClock('2026-12-10T03:00:00Z');
+    const existing = await stage(author, first);
+    const key = `review-photo:${author.userId}`;
+    await t.ctx.db.query(sql`
+      update rate_limits set count = ${REVIEW_PHOTO_UPLOADS_PER_DAY - 1} where key = ${key}`);
+    const png = await sharp({
+      create: { width: 10, height: 10, channels: 3, background: 'white' },
+    })
+      .png()
+      .toBuffer();
+    const attempts = await Promise.all([upload(author, first, png), upload(author, second, png)]);
+    expect(attempts.map((r) => r.statusCode).sort()).toEqual([200, 429]);
+    expect(attempts.find((r) => r.statusCode === 429)!.json()).toMatchObject({
+      error: { code: 'REVIEW_PHOTO_UPLOAD_LIMIT', params: { max: REVIEW_PHOTO_UPLOADS_PER_DAY } },
+    });
+    expect(
+      await t.ctx.db.one(
+        sql`select count(*)::int as n from files where created_by = ${author.userId}`,
+      ),
+    ).toEqual({ n: 2 });
+    expect((await review(author, first, { score: 4, photoIds: [existing] })).statusCode).toBe(200);
+    expect(errorCode(await upload(author, second, Buffer.from('unused')))).toBe(
+      'REVIEW_PHOTO_UPLOAD_LIMIT',
+    );
+    expect((await upload(reader, other, png)).statusCode).toBe(200);
+    await t.tdb.setClock('2026-12-11T03:00:01Z');
+    expect(errorCode(await upload(author, second, Buffer.from('invalid image')))).toBe(
+      'INVALID_IMAGE',
+    );
+    expect((await upload(author, second, png)).statusCode).toBe(200);
+    expect(await t.ctx.db.one(sql`select count from rate_limits where key = ${key}`)).toEqual({
+      count: 2,
+    });
+  });
+
+  it('cleans abandoned and detached review files after a day and keeps both published variants', async () => {
+    const room = await w.room();
+    const author = await signIn(t);
+    const id = await used(author, room, '2026-12-08');
+    await t.tdb.setClock('2026-12-08T03:00:00Z');
+    const draft = await stage(author, id);
+    const published = await stage(author, id);
+    await review(author, id, { score: 4, photoIds: [published] });
+    await t.tdb.setClock('2026-12-09T02:59:00Z');
+    await cleanup(t.ctx);
+    const onDisk = (file: string, variant: 'large' | 'thumb') =>
+      access(images.filePath(t.ctx.config.uploads.dir, file, variant));
+    await expect(onDisk(draft, 'large')).resolves.toBeUndefined();
+    await t.tdb.setClock('2026-12-09T03:01:00Z');
+    await cleanup(t.ctx);
+    for (const variant of ['large', 'thumb'] as const) {
+      await expect(onDisk(draft, variant)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(onDisk(published, variant)).resolves.toBeUndefined();
+    }
+    await author.client.del(`${API}/bookings/${id}/review`);
+    await cleanup(t.ctx);
+    await expect(onDisk(published, 'thumb')).resolves.toBeUndefined();
+    await t.tdb.setClock('2026-12-10T03:02:00Z');
+    await cleanup(t.ctx);
+    for (const variant of ['large', 'thumb'] as const) {
+      await expect(onDisk(published, variant)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    expect(
+      await t.ctx.db.one(sql`
+      select data from audit_log where target_id = ${id} and action = 'review.delete'`),
+    ).toEqual({
+      data: { previousPhotoIds: [published], photoIds: [] },
+    });
   });
 
   it('lets room managers hide reviews, which leave the public list and rating', async () => {
@@ -166,7 +449,8 @@ describe('reviews', () => {
     const user = await signIn(t, { name: '丙' });
     const id = await used(user, room, '2026-12-08');
     await t.tdb.setClock('2026-12-08T03:00:00Z');
-    await review(user, id, { score: 1, body: '不当内容' });
+    const photoId = await stage(user, id);
+    await review(user, id, { score: 1, body: '不当内容', photoIds: [photoId] });
 
     const page = await manager.client.get(`${API}/admin/reviews?roomId=${room}`);
     expect(page.statusCode, page.body).toBe(200);
@@ -178,6 +462,7 @@ describe('reviews', () => {
         hidden: false,
         noShow: false,
         moderation: null,
+        photos: [{ id: photoId }],
         day: '2026-12-08',
       },
     ]);
@@ -202,13 +487,21 @@ describe('reviews', () => {
     });
     const pub = (await outsider.client.get(`${API}/rooms/${room}/reviews`)).json<RoomReviews>();
     expect(pub).toMatchObject({ items: [], count: 0, average: null });
+    expect((await outsider.client.get(thumb(photoId))).statusCode).toBe(404);
+    for (const who of [manager, user])
+      expect((await who.client.get(thumb(photoId))).statusCode).toBe(200);
     expect((await outsider.client.get(`${API}/rooms/${room}`)).json<RoomDetail>().rating).toEqual({
       average: null,
       count: 0,
     });
     // The author still sees their review, marked hidden; editing keeps it hidden.
     const mine = (await user.client.get(`${API}/bookings/${id}`)).json<BookingOut>();
-    expect(mine.review).toEqual({ score: 1, body: '不当内容', hidden: true });
+    expect(mine.review).toMatchObject({
+      score: 1,
+      body: '不当内容',
+      hidden: true,
+      photos: [{ id: photoId }],
+    });
     await review(user, id, { score: 2, body: '修改后' });
     expect(
       (await manager.client.get(`${API}/admin/reviews?hidden=true`)).json<AdminReviewPage>()
@@ -226,8 +519,11 @@ describe('reviews', () => {
       hidden: false,
     });
     expect(show.statusCode, show.body).toBe(200);
+    expect((await outsider.client.get(thumb(photoId))).statusCode).toBe(200);
     const removed = await user.client.del(`${API}/bookings/${id}/review`);
     expect(removed.statusCode, removed.body).toBe(200);
+    for (const who of [manager, user, outsider])
+      expect((await who.client.get(thumb(photoId))).statusCode).toBe(404);
   });
 
   it('stops counting a review once its session is recorded as a no-show', async () => {
@@ -238,7 +534,11 @@ describe('reviews', () => {
     await t.tdb.setClock('2026-12-14T00:05:00Z');
     expect((await user.client.post(`${API}/bookings/${id}/checkin`, {})).statusCode).toBe(200);
     await t.tdb.setClock('2026-12-14T03:00:00Z');
-    expect((await review(user, id, { score: 5, body: '很好' })).statusCode).toBe(200);
+    const photoId = await stage(user, id);
+    const outsider = await signIn(t);
+    expect(
+      (await review(user, id, { score: 5, body: '很好', photoIds: [photoId] })).statusCode,
+    ).toBe(200);
     const listed = async () =>
       (await manager.client.get(`${API}/rooms/${room}/reviews`)).json<RoomReviews>();
     const rating = async () =>
@@ -258,6 +558,9 @@ describe('reviews', () => {
         .items;
     expect(await moderated()).toMatchObject([{ bookingId: id, noShow: false, hidden: false }]);
     expect((await correct('no_show', '核实未到场')).statusCode).toBe(200);
+    expect((await outsider.client.get(thumb(photoId))).statusCode).toBe(404);
+    for (const who of [manager, user])
+      expect((await who.client.get(thumb(photoId))).statusCode).toBe(200);
     expect(await listed()).toMatchObject({ items: [], count: 0, average: null });
     expect(await rating()).toEqual({ average: null, count: 0 });
     expect(await totals()).toMatchObject({
@@ -269,6 +572,7 @@ describe('reviews', () => {
 
     // Corrected back, the review counts again.
     await correct('checked_in', '补登到场');
+    expect((await outsider.client.get(thumb(photoId))).statusCode).toBe(200);
     expect(await listed()).toMatchObject({ count: 1, average: 5 });
     expect(await rating()).toEqual({ average: 5, count: 1 });
     expect(await totals()).toMatchObject({

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { NamedRef } from './auth.ts';
 import { Code } from './catalog.ts';
+import { Photo as RoomPhoto } from './photos.ts';
 import {
   Day,
   DaySlots,
@@ -58,15 +59,12 @@ export const DEFAULT_RULES: RoomRules = {
 };
 export const DEFAULT_CHECKIN: CheckinRules = { mode: 'none', openBefore: 15, closeAfter: 15 };
 
-export const RoomPhotoMediaType = z.enum(['image/jpeg', 'image/png', 'image/webp']);
-export const ROOM_PHOTO_UPLOAD_FIELD = 'photo';
-export const RoomPhotoUploadBody = z
-  .object({ [ROOM_PHOTO_UPLOAD_FIELD]: z.file().describe('Resource photo') })
-  .catchall(z.string());
-
-/** Image URLs relative to the application base (the web client sets `<base href>`). */
-export const RoomPhoto = z.object({ id: Id, thumb: z.string(), large: z.string() });
-export type RoomPhoto = z.infer<typeof RoomPhoto>;
+export {
+  Photo as RoomPhoto,
+  PhotoMediaType as RoomPhotoMediaType,
+  PHOTO_UPLOAD_FIELD as ROOM_PHOTO_UPLOAD_FIELD,
+  PhotoUploadBody as RoomPhotoUploadBody,
+} from './photos.ts';
 /** Photos a room may have besides its cover. */
 export const MAX_GALLERY_PHOTOS = 8;
 
