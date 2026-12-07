@@ -24,6 +24,7 @@ import {
   useId,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -36,6 +37,7 @@ import { useFormat } from '../../i18n/format.ts';
 import { useI18n } from '../../i18n/index.ts';
 import { errorMessage } from '../../lib/errors.ts';
 import { useTitle } from '../../lib/hooks.ts';
+import { assistantStorageKey, onTabStateReset, tabStateVersion } from '../../lib/tab-state.ts';
 import { Badge } from '../../ui/badge.tsx';
 import { Button, LinkButton, cn } from '../../ui/button.tsx';
 import { Textarea } from '../../ui/field.tsx';
@@ -67,6 +69,10 @@ function resultHeading(t: ReturnType<typeof useI18n>['t'], reply: SearchResult):
 
 function clarifyMessage(t: ReturnType<typeof useI18n>['t'], reply: AssistantClarifyReply): string {
   if (reply.message) return reply.message;
+  if (reply.detail?.reason === 'reversedBookingDates') {
+    const { from, to } = reply.detail;
+    return t('assistant.reversedBookingDates', { from, to });
+  }
   if (reply.detail?.reason === 'endOfBookings') {
     return t('assistant.endOfBookings', { page: reply.detail.lastPage });
   }
@@ -79,7 +85,6 @@ function clarifyMessage(t: ReturnType<typeof useI18n>['t'], reply: AssistantClar
   return t('assistant.clarifyFallback');
 }
 
-const STORAGE_KEY = 'rooms.assistant.v1';
 /** Turns kept on screen and in this tab; the server reads only the last few. */
 const MAX_TURNS = 20;
 const MAX_MESSAGE = 1000;
@@ -116,9 +121,9 @@ function upgrade(reply: AssistantReply): AssistantReply {
 }
 
 /** The conversation survives a visit to a room page and a reload, in this tab only. */
-function loadTurns(): Turn[] {
+function loadTurns(userId: string): Turn[] {
   try {
-    const parsed: unknown = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? '[]');
+    const parsed: unknown = JSON.parse(sessionStorage.getItem(assistantStorageKey(userId)) ?? '[]');
     if (!Array.isArray(parsed)) return [];
     return parsed
       .flatMap((value): Turn[] => {
@@ -137,10 +142,11 @@ function loadTurns(): Turn[] {
   }
 }
 
-function saveTurns(turns: readonly Turn[]) {
+function saveTurns(userId: string, turns: readonly Turn[]) {
   try {
-    if (turns.length === 0) sessionStorage.removeItem(STORAGE_KEY);
-    else sessionStorage.setItem(STORAGE_KEY, JSON.stringify(turns));
+    const key = assistantStorageKey(userId);
+    if (turns.length === 0) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, JSON.stringify(turns));
   } catch {
     // Storage full or unavailable: the conversation lasts until the page is left.
   }
@@ -172,14 +178,19 @@ const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)'
 export function AssistantPage() {
   const site = useSite();
   const user = useUser();
-  return site.assistant ? <Assistant key={user?.id} /> : <NotFound />;
+  const version = useSyncExternalStore(onTabStateReset, tabStateVersion);
+  return site.assistant && user ? (
+    <Assistant key={`${user.id}:${version}`} userId={user.id} version={version} />
+  ) : (
+    <NotFound />
+  );
 }
 
-function Assistant() {
+function Assistant({ userId, version }: { userId: string; version: number }) {
   const { t } = useI18n();
   useTitle(t('assistant.title'));
   const ask = useAskAssistant();
-  const [turns, setTurns] = useState<Turn[]>(loadTurns);
+  const [turns, setTurns] = useState<Turn[]>(() => loadTurns(userId));
   const [text, setText] = useState('');
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -187,7 +198,9 @@ function Assistant() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollTo = useRef<string | null>(null);
 
-  useEffect(() => saveTurns(turns), [turns]);
+  useEffect(() => {
+    if (version === tabStateVersion()) saveTurns(userId, turns);
+  }, [turns, userId, version]);
 
   // The waiting message, then the new exchange from its question, comes into view.
   useEffect(() => {
@@ -214,6 +227,7 @@ function Assistant() {
     scrollTo.current = PENDING_ID;
     try {
       const reply = await ask.mutateAsync({ message, ...lookup, ...historyOf(context, t) });
+      if (version !== tabStateVersion()) return;
       const question: Turn = { id: nextId(), role: 'user', text: message };
       const answer: Turn = { id: nextId(), role: 'assistant', reply };
       setTurns((prev) => [...prev, question, answer].slice(-MAX_TURNS));

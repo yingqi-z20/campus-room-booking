@@ -6,6 +6,7 @@ import type {
   AssistantRequest,
   AssistantTurn,
   RoomDetail,
+  RoomPage,
 } from '@rooms/shared/contracts';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { sql } from '../src/db/client.ts';
@@ -21,6 +22,7 @@ import {
   type Client,
   type TestApp,
 } from './support/app.ts';
+import { seedCatalog } from './support/fixtures.ts';
 import {
   book,
   createBookingApp,
@@ -363,6 +365,18 @@ describe('booking assistant', () => {
     const noSlots = past.json<AssistantReply>();
     expect(noSlots).toMatchObject({ kind: 'results', options: [] });
     expect(noSlots).not.toHaveProperty('unconfirmed');
+  });
+
+  it('asks for the booking date range when the model reverses the dates', async () => {
+    const user = await signIn(t);
+    const dates = { from: '2026-12-14', to: '2026-12-07' };
+    fake.replies.push(toolCall(dates, 'get_my_bookings', '这段时间没有预约。'));
+    const reply = await user.client.post(`${API}/assistant`, { message: '查看这段时间的预约' });
+    expect(reply.json<AssistantReply>()).toEqual({
+      kind: 'clarify',
+      message: null,
+      detail: { reason: 'reversedBookingDates', ...dates },
+    });
   });
 
   it('reports provider failures and limits use per person', async () => {
@@ -951,9 +965,18 @@ describe('looking up resource information and personal records', () => {
     const user = await signIn(t);
     const name = '北辰比较实验区';
     const empty = await w.room({ code: 'A-COMPARE-NEW', name, nameEn: 'Northern Studio' });
+    const firstCampus = await seedCatalog(t.ctx.db);
+    await t.ctx.db.query(sql`update campuses set sort = -1 where id = ${firstCampus.campusId}`);
     const rated: string[] = [];
     for (let i = 1; i <= 7; i++) {
-      rated.push(await w.room({ code: `COMPARE-${i}`, name, rules: { approvalMode: 'auto' } }));
+      rated.push(
+        await w.room({
+          code: `COMPARE-${i}`,
+          name,
+          rules: { approvalMode: 'auto' },
+          ...(i === 7 ? firstCampus : {}),
+        }),
+      );
     }
     const day = '2026-12-08';
     const { bookingIds } = await book(
@@ -992,19 +1015,26 @@ describe('looking up resource information and personal records', () => {
       ],
     });
     const ranking = await lookup([name], 4);
-    expect(ranking.items.map((r) => r.id)).toEqual(rated.slice(0, 6));
+    const expected = [rated[6]!, ...rated.slice(0, 6)];
+    expect(ranking.items.map((r) => r.id)).toEqual(expected.slice(0, 6));
     expect(ranking).toMatchObject({
       hasMore: true,
       directoryFilters: { terms: [name], minRating: 4 },
     });
     expect(lastExplanationFacts()).toMatchObject({ hasMore: true });
+    const directory = await user.client.get(
+      `${API}/rooms?ids=${rated.join(',')}&sort=ratingDesc&pageSize=6`,
+    );
+    expect(directory.json<RoomPage>().items.map((r) => r.id)).toEqual(expected.slice(0, 6));
+    const separateTerms = await lookup(['COMPARE-3', 'COMPARE-2', 'COMPARE-7']);
+    expect(separateTerms.items.map((r) => r.id)).toEqual([rated[6], rated[1], rated[2]]);
     expect((await lookup([name, 'COMPARE-'])).directoryFilters).toMatchObject({
       terms: [name, 'COMPARE-'],
       minRating: 1,
     });
     // A separate exact name still gets a comparison card.
     expect((await lookup([name, 'NORTHERN STUDIO'])).items.map((r) => r.id)).toEqual([
-      ...rated.slice(0, 5),
+      ...expected.slice(0, 5),
       empty,
     ]);
     expect((await lookup(['Northern Stu'])).items).toEqual([]);
@@ -1267,6 +1297,32 @@ describe('looking up resource information and personal records', () => {
     }
   });
 
+  it('replays separate room candidate groups and accepts earlier flat histories', async () => {
+    const user = await signIn(t);
+    const roomChoices = [
+      { term: '报告厅', codes: ['B-2', 'A-1'] },
+      { term: '排练室', codes: ['A-1', 'C-3'] },
+    ];
+    const id = crypto.randomUUID();
+    const query = { topic: 'rooms' as const, resources: roomChoices.map(({ term }) => term) };
+    fake.replies.push(textReply('A-1'));
+    const response = await user.client.post(`${API}/assistant`, {
+      message: '排练室的第一个是哪个编号？',
+      history: [
+        { role: 'info', query, shown: [{ id, room: 'B-2' }] },
+        { role: 'info', query, shown: [{ id, room: 'D-4' }], roomChoices },
+      ],
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    const messages = fake.requests[0]!.body.messages as { role: string; content: string }[];
+    expect(
+      messages.filter((m) => m.role === 'tool').map((m): unknown => JSON.parse(m.content)),
+    ).toEqual([
+      { shown: [{ n: 1, resource: 'B-2' }] },
+      { shown: [{ n: 1, resource: 'D-4' }], roomChoices },
+    ]);
+  });
+
   it('keeps the original campus day when a calendar choice is made the following day', async () => {
     const user = await signIn(t);
     const name = '跨日查询实验室';
@@ -1342,6 +1398,33 @@ describe('looking up resource information and personal records', () => {
       expect((await info(user.client, 'get_my_bookings', filter)).facts).not.toHaveProperty(
         'broaderName',
       );
+    }
+  });
+
+  it('keeps booking filters when a later page restates the effective time range', async () => {
+    const user = await signIn(t);
+    const code = 'IMPLICIT-WHEN';
+    const roomId = await w.room({ code, rules: { approvalMode: 'auto' } });
+    const other = await w.room({ rules: { approvalMode: 'auto' } });
+    const slot = { start: 480, end: 570 };
+    const days = ['08', '09', '10', '11', '14', '15', '16'];
+    await book(
+      user.client,
+      days.map((day) => ({ roomId, day: `2026-12-${day}`, ...slot })),
+    );
+    await book(user.client, [{ roomId: other, day: '2026-12-17', ...slot }]);
+
+    for (const [conditions, when] of [
+      [{ resource: code }, 'upcoming'],
+      [{ resource: code, status: ['approved'] }, 'all'],
+      [{ resource: code, from: '2026-12-08', to: '2026-12-16' }, 'all'],
+    ] as const) {
+      const first = await info(user.client, 'get_my_bookings', conditions);
+      const next = await info(user.client, 'get_my_bookings', { page: 2, when }, [
+        personalTurn(first),
+      ]);
+      expect(next.facts).toMatchObject({ page: 2, total: 7, items: [{ room: { id: roomId } }] });
+      expect(next.query).toMatchObject(conditions);
     }
   });
 
@@ -1557,6 +1640,8 @@ describe('looking up resource information and personal records', () => {
       });
       if (ranking.facts.topic !== 'rooms') throw new Error('expected ranked rooms');
       expect(ranking.facts.items.map((r) => r.id)).toEqual([top, tie]);
+      const directory = await user.client.get(`${API}/rooms?ids=${tie},${top}&sort=ratingDesc`);
+      expect(directory.json<RoomPage>().items.map((r) => r.id)).toEqual([top, tie]);
       const filtered = await info(user.client, 'get_room_info', {
         highestRated: true,
         attendees: 40,
@@ -1838,7 +1923,7 @@ describe('looking up resource information and personal records', () => {
     const args = {
       when: 'all' as const,
       resource: 'PAGE-A',
-      status: ['approved' as const],
+      status: ['approved' as const, 'pending' as const],
       from: '2026-12-08',
       to: '2026-12-17',
     };
@@ -1854,6 +1939,38 @@ describe('looking up resource information and personal records', () => {
       page: 2,
       items: [{ day: '2026-12-09' }, { day: '2026-12-08' }],
     });
+    const repeated = await info(
+      user.client,
+      'get_my_bookings',
+      { page: 2, resource: 'PAGE-A', status: ['pending', 'approved', 'approved'] },
+      bookingHistory,
+    );
+    expect(repeated.query).toEqual(nextPage.query);
+    expect(repeated.facts).toEqual(nextPage.facts);
+    const changed = await info(
+      user.client,
+      'get_my_bookings',
+      { page: 2, status: ['approved'] },
+      bookingHistory,
+    );
+    expect(changed.query).toEqual({ topic: 'bookings', page: 2, status: ['approved'] });
+    const nextWeek = await info(user.client, 'get_my_bookings', {
+      from: '2026-12-14',
+      to: '2026-12-20',
+      status: ['approved'],
+    });
+    const allDates = await info(
+      user.client,
+      'get_my_bookings',
+      {
+        page: 2,
+        status: ['approved'],
+        newList: true,
+      },
+      [personalTurn(nextWeek)],
+    );
+    expect(allDates.query).toEqual({ topic: 'bookings', page: 2, status: ['approved'] });
+    expect(allDates.facts).toEqual(nextPage.facts);
     const firstDetail = await info(user.client, 'get_my_bookings', { item: 1 }, bookingHistory);
     expect(firstDetail.facts).toMatchObject({ items: [{ id: recent.facts.items[0]!.id }] });
     bookingHistory.push(personalTurn(firstDetail));

@@ -8,6 +8,8 @@ import {
   type RoomDetail,
   RoomListQuery,
   type RoomPage,
+  type RoomPhoto,
+  type RoomReviews,
 } from '@rooms/shared/contracts';
 import type { SQL } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
@@ -25,7 +27,7 @@ import {
   type SignedIn,
   type TestApp,
 } from './support/app.ts';
-import { insertBooking, seedBatch, seedCatalog } from './support/fixtures.ts';
+import { seedBatch, seedCatalog } from './support/fixtures.ts';
 import {
   book,
   createBookingApp,
@@ -293,29 +295,31 @@ describe('room list and calendar', () => {
     const hidden = await w.room();
     const unrated = await w.room();
     const batchId = await seedBatch(t.ctx.db, user.userId);
-    for (const [roomId, score] of [
-      [high, 5],
-      [low, 3],
-      [hidden, 5],
+    // The two public averages are 4.225 (displayed as 4.23) and 3.96.
+    for (const [roomId, score, firstDay, lastDay] of [
+      [high, 4, 1, 31],
+      [high, 5, 32, 40],
+      [low, 4, 1, 24],
+      [low, 3, 25, 25],
+      [hidden, 5, 1, 1],
     ] as const) {
-      const bookingId = await insertBooking(t.ctx.db, {
-        batchId,
-        userId: user.userId,
-        roomId,
-        day: TODAY,
-        start: 480,
-        end: 570,
-        status: 'approved',
-      });
       await t.ctx.db.query(sql`
+        with used as (
+          insert into bookings (id, batch_id, user_id, room_id, day, start_min, end_min, status, attendees)
+          select uuidv7(), ${batchId}, ${user.userId}, ${roomId}, ${TODAY}::date - n, 480, 570, 'approved', 1
+          from generate_series(${firstDay}::int, ${lastDay}::int) n returning id, user_id, room_id
+        )
         insert into reviews (booking_id, user_id, room_id, score, body, hidden)
-        values (${bookingId}, ${user.userId}, ${roomId}, ${score}, '', ${roomId === hidden})`);
+        select id, user_id, room_id, ${score}, '', ${roomId === hidden} from used`);
     }
     const url = `${API}/rooms?ids=${[high, low, hidden, unrated].join(',')}&pageSize=1`;
     for (const [filter, total, ids] of [
       ['minRating=1&sort=ratingDesc', 2, [high]],
-      ['minRating=4.5', 1, [high]],
-      ['minRating=4.5&page=2', 1, []],
+      ['minRating=3.96&sort=ratingDesc&page=2', 2, [low]],
+      ['minRating=4', 1, [high]],
+      ['minRating=4.23', 1, [high]],
+      ['minRating=4.23&page=2', 1, []],
+      ['minRating=4.24', 0, []],
     ] as const) {
       const res = await user.client.get(`${url}&${filter}`);
       expect(res.statusCode, res.body).toBe(200);
@@ -323,6 +327,11 @@ describe('room list and calendar', () => {
       expect(page.total).toEqual(total);
       expect(page.items.map((r) => r.id)).toEqual(ids);
     }
+    const listed = await user.client.get(`${url}&minRating=4.23`);
+    const reviews = await user.client.get(`${API}/rooms/${high}/reviews`);
+    const rating = listed.json<RoomPage>().items[0]!.rating;
+    expect(rating).toEqual({ average: 4.23, count: 40 });
+    expect(reviews.json<RoomReviews>()).toMatchObject(rating);
   });
 
   it('sorts the filtered directory before paging and breaks ties in catalog order', async () => {
@@ -617,8 +626,8 @@ describe('room list and calendar', () => {
 });
 
 describe('room photos and QR codes', () => {
-  it('stores re-encoded photos and serves them to signed-in users', async () => {
-    const id = await w.room();
+  it('serves the current re-encoded cover to signed-in users even for a disabled room', async () => {
+    const id = await w.room({ enabled: false });
     const upload = multipart('image/png', await png(1200, 900), 'cover.png', 'coverImage');
     const res = await w.school.client.put(
       `${API}/admin/rooms/${id}/photo`,
@@ -626,7 +635,7 @@ describe('room photos and QR codes', () => {
       upload.headers,
     );
     expect(res.statusCode, res.body).toBe(200);
-    const { photo } = res.json<{ photo: { id: string; thumb: string; large: string } }>();
+    const { photo } = res.json<{ photo: RoomPhoto }>();
     expect(photo.thumb).toBe(`api/v1/files/${photo.id}/thumb.webp`);
     expect(photo.large).toBe(`api/v1/files/${photo.id}/large.webp`);
     expect((await adminRoom(w.school.client, id)).photo).toEqual(photo);
@@ -634,7 +643,7 @@ describe('room photos and QR codes', () => {
     const thumb = await user.client.get(`${TEST_BASE}/${photo.thumb}`);
     expect(thumb.statusCode).toBe(200);
     expect(thumb.headers['content-type']).toBe('image/webp');
-    expect(thumb.headers['cache-control']).toBe('private, max-age=31536000, immutable');
+    expect(thumb.headers['cache-control']).toBe('private, no-store');
     const meta = await sharp(thumb.rawPayload).metadata();
     expect([meta.format, meta.width, meta.height]).toEqual(['webp', 480, 360]);
     const large = await sharp(
@@ -645,9 +654,20 @@ describe('room photos and QR codes', () => {
     const anonymous = await t.app.inject({ method: 'GET', url: `${TEST_BASE}/${photo.thumb}` });
     expect(anonymous.statusCode).toBe(401);
 
+    const replacement = await w.school.client.put(
+      `${API}/admin/rooms/${id}/photo`,
+      upload.payload,
+      upload.headers,
+    );
+    expect(replacement.statusCode, replacement.body).toBe(200);
+    const cover = replacement.json<{ photo: RoomPhoto }>().photo;
+    expect((await user.client.get(`${TEST_BASE}/${cover.thumb}`)).statusCode).toBe(200);
+    expect((await user.client.get(`${TEST_BASE}/${photo.large}`)).statusCode).toBe(404);
+
     const removed = await w.school.client.del(`${API}/admin/rooms/${id}/photo`);
     expect(removed.statusCode, removed.body).toBe(200);
     expect((await adminRoom(w.school.client, id)).photo).toBeNull();
+    expect((await user.client.get(`${TEST_BASE}/${cover.thumb}`)).statusCode).toBe(404);
   });
 
   it('rejects files that are not images and editors without rights', async () => {
@@ -776,6 +796,7 @@ describe('room galleries and contacts', () => {
 
     const removed = await w.school.client.del(`${API}/admin/rooms/${id}/gallery/${ids[3]}`);
     expect(removed.statusCode, removed.body).toBe(200);
+    expect((await user.client.get(`${TEST_BASE}/${page.gallery[3]?.large}`)).statusCode).toBe(404);
     expect((await adminRoom(w.school.client, id)).gallery.map((p) => p.id)).toEqual(
       reversed.filter((x) => x !== ids[3]),
     );

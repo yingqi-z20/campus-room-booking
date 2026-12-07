@@ -3,7 +3,7 @@ import { AttendanceRecord, Restriction } from './attendance.ts';
 import { NamedRef } from './auth.ts';
 import { BookingOut, BookingStatus } from './bookings.ts';
 import { Code } from './catalog.ts';
-import { CursorQuery, Day, Id, RequiredText } from './common.ts';
+import { CursorQuery, Day, Id, RequiredText, Text } from './common.ts';
 import { NotificationList } from './notifications.ts';
 import { PublicReview, RoomReviews } from './reviews.ts';
 import {
@@ -208,6 +208,11 @@ export const AssistantInfoTurn = z.object({
   role: z.literal('info'),
   query: AssistantInfoQuery,
   shown: z.array(z.object({ id: Id, room: Code.optional() })).max(36),
+  /** Alternatives in card order, with codes in display order within each search term. */
+  roomChoices: z
+    .array(z.object({ term: Text(MAX_ROOM_SEARCH_LENGTH), codes: z.array(Code).max(6) }))
+    .max(6)
+    .optional(),
   locationChoices: z
     .object({
       field: locationField,

@@ -346,6 +346,55 @@ describe('reviews', () => {
     expect(errorCode(await author.client.patch(path, photos))).toBe('NOT_FOUND');
   });
 
+  it('keeps a withdrawn photo out when an earlier edit arrives after a successful no-op retry', async () => {
+    const author = await signIn(t);
+    const id = await used(author, await w.room(), '2026-12-08');
+    await t.tdb.setClock('2026-12-08T03:00:00Z');
+    const path = `${API}/bookings/${id}/review`;
+    expect((await review(author, id, { score: 3 })).statusCode).toBe(200);
+    const photo = await stage(author, id);
+    const editorId = crypto.randomUUID();
+    const attempt = (sequence: number) => ({ editorId, sequence });
+    const delayed = { editAttempt: attempt(1), photoIds: [photo], expectedPhotoIds: [], score: 1 };
+    const retry = { editAttempt: attempt(2), photoIds: [], expectedPhotoIds: [] };
+    expect((await author.client.patch(path, retry)).statusCode).toBe(200);
+    const independent = await author.client.patch(path, {
+      editAttempt: { editorId: crypto.randomUUID(), sequence: 1 },
+      body: 'Other tab',
+    });
+    expect(independent.statusCode).toBe(200);
+    for (const input of [delayed, retry]) {
+      const result = await author.client.patch(path, input);
+      expect(result.statusCode, result.body).toBe(200);
+      expect(result.json<BookingOut>().review).toMatchObject({
+        score: 3,
+        body: 'Other tab',
+        photos: [],
+      });
+    }
+    expect((await author.client.get(thumb(photo))).statusCode).toBe(404);
+    expect(
+      await t.ctx.db.one(sql`select count(*) as n from audit_log
+      where target_id = ${id} and action = 'review.update'`),
+    ).toEqual({ n: 2 });
+
+    expect((await author.client.del(path)).statusCode).toBe(200);
+    const missing = await author.client.patch(path, delayed);
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json()).toMatchObject({
+      error: { code: 'NOT_FOUND', data: { reviewDeleted: true } },
+    });
+    const create = { score: 4, createOnly: true, editAttempt: attempt(4) };
+    expect((await review(author, id, create)).statusCode).toBe(200);
+    const repeatedCreate = await review(author, id, create);
+    expect(repeatedCreate.statusCode).toBe(409);
+    expect(repeatedCreate.json()).toMatchObject({
+      error: { code: 'CONFLICT', data: { score: 4 } },
+    });
+    const stale = await author.client.patch(path, { ...delayed, editAttempt: attempt(3) });
+    expect(stale.json<BookingOut>().review).toMatchObject({ score: 4, body: '', photos: [] });
+  });
+
   it('shares two processing slots across room and review photos and preserves quota when busy', async () => {
     const room = await w.room();
     const author = await signIn(t);

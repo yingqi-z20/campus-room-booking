@@ -18,6 +18,9 @@ import { MAX_REVIEW_PHOTOS, ReviewPhotos } from './photos.ts';
 
 export const Score = z.number().int().min(1).max(5);
 
+/** Returned with NOT_FOUND when an eligible booking's review is missing during an edit. */
+export const MissingBookingReview = z.object({ reviewDeleted: z.literal(true) });
+
 export const ReviewPhotoIds = z
   .array(Id.toLowerCase())
   .max(MAX_REVIEW_PHOTOS)
@@ -31,6 +34,10 @@ const ReviewFields = z.object({
   photoIds: ReviewPhotoIds.optional(),
   /** When replacing photos, detect edits since the client saw this ordered list. */
   expectedPhotoIds: ReviewPhotoIds.optional(),
+  /** Increasing sequence within one editor, including retries with a changed draft. */
+  editAttempt: z
+    .object({ editorId: Id, sequence: z.number().int().positive().max(2_147_483_647) })
+    .optional(),
 });
 export const ReviewInput = ReviewFields.extend({
   body: ReviewFields.shape.body.default(''),

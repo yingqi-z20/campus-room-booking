@@ -186,9 +186,10 @@ export function toDetail(r: RoomRow, extras: RoomExtras): RoomDetail {
 
 type ListQuery = z.output<typeof RoomListQuery>;
 
-const ROOM_LOCATIONS = sql`from rooms r join campuses c on c.id = r.campus_id
+export const ROOM_LOCATIONS = sql`from rooms r join campuses c on c.id = r.campus_id
   join buildings b on b.id = r.building_id`;
-const CATALOG_ORDER = sql`c.sort, c.code, b.sort, b.code, r.code, r.id`;
+export const CATALOG_ORDER = sql`c.sort, c.code, b.sort, b.code, r.code, r.id`;
+export const RATING_ORDER = sql`rating.rating_avg desc nulls last, rating.rating_count desc, ${CATALOG_ORDER}`;
 
 /** Selects just the page of IDs, with a stable catalog-order tie break in every sort. */
 async function directoryPage(
@@ -206,7 +207,7 @@ async function directoryPage(
     default: CATALOG_ORDER,
     capacityAsc: sql`r.capacity asc, ${CATALOG_ORDER}`,
     capacityDesc: sql`r.capacity desc, ${CATALOG_ORDER}`,
-    ratingDesc: sql`rating.rating_avg desc nulls last, ${CATALOG_ORDER}`,
+    ratingDesc: RATING_ORDER,
     codeAsc: sql`r.code collate directory_code asc, ${CATALOG_ORDER}`,
     codeDesc: sql`r.code collate directory_code desc, ${CATALOG_ORDER}`,
     nameAsc: sql`${name} asc, ${CATALOG_ORDER}`,

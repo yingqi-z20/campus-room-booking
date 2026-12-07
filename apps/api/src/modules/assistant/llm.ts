@@ -31,7 +31,7 @@ export const TIMEOUT_MS = 30_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 
 const numericArgs = new Set(['attendees', 'duration', 'minRating', 'days', 'item', 'page']);
-const booleanArgs = new Set(['highestRated', 'unread', 'older']);
+const booleanArgs = new Set(['highestRated', 'unread', 'older', 'newList']);
 const textListArgs: Record<string, readonly string[]> = {
   find_rooms: ['tags', 'keywords'],
   get_room_info: ['resources', 'sections', 'tags'],

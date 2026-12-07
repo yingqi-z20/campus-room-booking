@@ -65,6 +65,38 @@ it('retains the latest list of each topic after three detail exchanges', () => {
 });
 
 describe('historyTurn', () => {
+  it('keeps the displayed candidate order separately for each room search term', () => {
+    const resources = ['报告厅', '排练室', '阅览室'];
+    const turn = historyTurn(
+      {
+        kind: 'info',
+        message: null,
+        query: { topic: 'rooms', resources, sections: ['rating'] },
+        facts: {
+          topic: 'rooms',
+          sections: ['rating'],
+          items: [],
+          choices: [
+            { term: '报告厅', matches: [ref('B-2'), ref('A-1')] },
+            { term: '排练室', matches: [ref('A-1'), ref('C-3')] },
+            { term: '阅览室', matches: [] },
+          ],
+        },
+      },
+      '',
+    );
+    expect(AssistantTurn.parse(turn)).toEqual({
+      role: 'info',
+      query: { topic: 'rooms', resources, sections: ['rating'] },
+      shown: [],
+      roomChoices: [
+        { term: '报告厅', codes: ['B-2', 'A-1'] },
+        { term: '排练室', codes: ['A-1', 'C-3'] },
+        { term: '阅览室', codes: [] },
+      ],
+    });
+  });
+
   it('keeps only the query and ordered references for a personal lookup', () => {
     const id = ref('A').id;
     const query = { topic: 'bookings', from: '2026-12-08', to: '2026-12-08' } as const;

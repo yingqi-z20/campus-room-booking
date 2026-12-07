@@ -36,10 +36,7 @@ export function conversationHistory(
 function infoReferences(facts: AssistantFacts): { id: string; room?: string }[] {
   switch (facts.topic) {
     case 'rooms':
-      return [...facts.items, ...facts.choices.flatMap((choice) => choice.matches)].map((r) => ({
-        id: r.id,
-        room: r.code,
-      }));
+      return facts.items.map((r) => ({ id: r.id, room: r.code }));
     case 'bookings':
       return facts.items.map((b) => ({ id: b.id, room: b.room.code }));
     case 'notifications':
@@ -64,6 +61,13 @@ export function historyTurn(reply: AssistantReply, fallback: string): AssistantT
       role: 'info',
       query: reply.query,
       shown: infoReferences(facts),
+      ...(facts.topic === 'rooms' &&
+        facts.choices.length > 0 && {
+          roomChoices: facts.choices.map(({ term, matches }) => ({
+            term,
+            codes: matches.map((room) => room.code),
+          })),
+        }),
       ...(facts.topic === 'rooms' &&
         facts.location && {
           locationChoices: {

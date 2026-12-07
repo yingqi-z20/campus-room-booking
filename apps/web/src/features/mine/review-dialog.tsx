@@ -16,7 +16,7 @@ import { Modal } from '../../ui/dialog.tsx';
 import { Field, Textarea } from '../../ui/field.tsx';
 import { ReviewPhotos } from '../../ui/review-photos.tsx';
 import { StarInput } from '../../ui/stars.tsx';
-import { conflictingReview, useDeleteReview, useSaveReview } from './api.ts';
+import { conflictingReview, useDeleteReview, useSaveReview, wasReviewDeleted } from './api.ts';
 
 interface SelectedPhoto {
   source: string | File;
@@ -36,6 +36,9 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
   const [score, setScore] = useState(booking.review?.score ?? 0);
   const [body, setBody] = useState(booking.review?.body ?? '');
   const [published, setPublished] = useState(booking.review?.photos ?? []);
+  const [publication, setPublication] = useState<'new' | 'published' | 'hidden' | 'deleted'>(
+    booking.review ? (booking.review.hidden ? 'hidden' : 'published') : 'new',
+  );
   const [selection, setSelection] = useState<SelectedPhoto[] | null>(null);
   const photos = selection ?? published.map(selectPublished);
   const [editorError, setEditorError] = useState('');
@@ -48,11 +51,24 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
       for (const url of urls) URL.revokeObjectURL(url);
     };
   }, []);
-  const { save, stagedId } = useSaveReview(booking, t('mine.review.saved'));
+  const { save, stagedId, forgetUpload } = useSaveReview(booking, t('mine.review.saved'));
   const remove = useDeleteReview(t('mine.review.removed'));
   const busy = save.isPending || remove.isPending;
   const canSave = score > 0 && photos.length <= MAX_REVIEW_PHOTOS && !busy;
   const onSaveError = (err: unknown) => {
+    if (wasReviewDeleted(err)) {
+      const local = photos.filter((photo) => typeof photo.source !== 'string');
+      for (const { source } of local) {
+        if (typeof source !== 'string' && published.some((p) => p.id === stagedId(source))) {
+          forgetUpload(source);
+        }
+      }
+      removedUploads.current.clear();
+      setPublication('deleted');
+      setPublished([]);
+      setSelection(local.length ? local : null);
+      return;
+    }
     if (isApiError(err, 'INVALID_REFERENCE')) {
       setEditorError(t('mine.review.expiredPhotos'));
       return;
@@ -63,16 +79,25 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
     if (!current.success) return;
     // Keep the server's order and our own removals. New local files may already have
     // been published if a previous save succeeded but its response was lost.
-    const removed = published.filter((old) => !photos.some((p) => p.source === old.id));
+    const sourceId = ({ source }: SelectedPhoto) =>
+      typeof source === 'string' ? source : stagedId(source);
+    const removed = published.filter((old) => !photos.some((p) => sourceId(p) === old.id));
     const kept = current.data.filter(
       (p) => !removedUploads.current.has(p.id) && !removed.some((old) => old.id === p.id),
     );
-    const local = photos.filter(
-      ({ source }) =>
-        typeof source !== 'string' && !current.data.some((p) => p.id === stagedId(source)),
-    );
+    const local = photos.filter(({ source }) => {
+      if (typeof source === 'string') return false;
+      const id = stagedId(source);
+      return !published.some((p) => p.id === id) && !current.data.some((p) => p.id === id);
+    });
     setPublished(current.data);
-    if (selection) setSelection([...kept.map(selectPublished), ...local]);
+    if (selection) {
+      setSelection([
+        ...kept.map((p) => photos.find((photo) => sourceId(photo) === p.id) ?? selectPublished(p)),
+        ...local,
+      ]);
+    }
+    if (existing) setPublication(existing.hidden ? 'hidden' : 'published');
     setEditorError(
       existing
         ? t('mine.review.alreadyPublished', { score: existing.score, body: existing.body })
@@ -134,7 +159,7 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
       description={`${booking.room.code} ${format.name(booking.room)} · ${format.shortDay(booking.day)} ${format.span(booking)}`}
       footer={
         <>
-          {booking.review && !booking.review.hidden ? (
+          {publication === 'published' ? (
             <Button
               variant="quiet"
               className="mr-auto text-danger hover:text-danger"
@@ -149,7 +174,7 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
             {t('common.actions.cancel')}
           </Button>
           <Button variant="primary" disabled={!canSave} loading={save.isPending} onClick={submit}>
-            {t('common.actions.save')}
+            {t(publication === 'deleted' ? 'mine.review.republish' : 'common.actions.save')}
           </Button>
         </>
       }
@@ -161,7 +186,12 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
         }}
       >
         <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4">
-          {booking.review?.hidden ? (
+          {publication === 'deleted' ? (
+            <p role="alert" className="text-sm text-warm-ink">
+              {t('mine.review.deletedDraft')}
+            </p>
+          ) : null}
+          {publication === 'hidden' ? (
             <p className="text-sm text-warm-ink">{t('mine.review.hidden')}</p>
           ) : null}
           <div>
@@ -214,7 +244,7 @@ export function ReviewDialog({ booking, onClose }: { booking: BookingOut; onClos
               }}
             />
           </div>
-          {editorError || save.isError ? (
+          {editorError || (save.isError && !wasReviewDeleted(save.error)) ? (
             <p role="alert" className="text-sm whitespace-pre-wrap wrap-anywhere text-danger">
               {editorError || errorMessage(save.error)}
             </p>

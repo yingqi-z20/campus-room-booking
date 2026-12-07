@@ -86,6 +86,24 @@ export async function saveReview(
 ) {
   await ctx.db.tx(async (tx) => {
     const b = await reviewableBooking(tx, actor.userId, bookingId, true);
+    if (input.editAttempt) {
+      // A retry can reach the booking lock before the request whose response was lost.
+      // Record even a no-op save, and roll this advance back if validation or the write fails.
+      const { editorId, sequence } = input.editAttempt;
+      const advanced = await tx.exec(sql`
+        insert into review_edit_attempts (booking_id, editor_id, sequence)
+        values (${bookingId}, ${editorId}, ${sequence})
+        on conflict (booking_id, editor_id) do update set sequence = excluded.sequence
+        where review_edit_attempts.sequence < excluded.sequence`);
+      if (!advanced) {
+        const { review } = await getBooking(tx, actor.userId, bookingId);
+        if (!review) throw new AppError('NOT_FOUND', { data: { reviewDeleted: true } });
+        if (input.method === 'PUT' && input.createOnly) {
+          throw new AppError('CONFLICT', { data: review });
+        }
+        return;
+      }
+    }
     const write =
       input.method === 'PATCH'
         ? sql`update reviews set score = coalesce(${input.score ?? null}, score),
@@ -102,7 +120,7 @@ export async function saveReview(
         const { review } = await getBooking(tx, actor.userId, bookingId);
         throw new AppError('CONFLICT', { data: review });
       }
-      throw new AppError('NOT_FOUND');
+      throw new AppError('NOT_FOUND', { data: { reviewDeleted: true } });
     }
     const photoChange =
       input.photoIds === undefined
@@ -193,7 +211,8 @@ export async function roomReviews(
     })),
     nextCursor:
       rows.length > query.limit && last ? encodeCursor(last.cursor_at, last.booking_id) : null,
-    average: count > 0 ? Math.round((sum / count) * 100) / 100 : null,
+    // Scale the integer total before division so an exact tie such as 169/40 rounds up to 4.23.
+    average: count > 0 ? Math.round((sum * 100) / count) / 100 : null,
     count,
     histogram,
   };

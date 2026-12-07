@@ -75,8 +75,8 @@ export function slotState(
 ): SlotState {
   const state = bookingState(bookings.filter((b) => overlaps(b, span)));
   if (state === 'taken' || state === 'mine') return state;
-  if (conflicts.some((b) => b.status === 'approved')) return 'blocked';
   if (day < now.day || (day === now.day && span.start <= now.minute)) return 'past';
+  if (conflicts.some((b) => b.status === 'approved')) return 'blocked';
   if (state === 'requested') return state;
   if (conflicts.some((b) => b.mine)) return 'blocked';
   return conflicts.length > 0 ? 'pending' : state;

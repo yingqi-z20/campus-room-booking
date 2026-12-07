@@ -126,6 +126,7 @@ export const AssistantClarifyReply = z.object({
   message: z.string().nullable(),
   detail: z
     .discriminatedUnion('reason', [
+      z.object({ reason: z.literal('reversedBookingDates'), from: Day, to: Day }),
       z.object({ reason: z.literal('endOfBookings'), lastPage: z.number().int().positive() }),
       z.object({ reason: z.literal('noMatchingBookings') }),
       z.object({ reason: z.literal('endOfNotifications') }),

@@ -74,6 +74,8 @@ export const mine = defineMessages(
       photosChanged: '配图已在其他页面更改。请核对当前图片，最多保留 {max} 张，再次保存。',
       alreadyPublished:
         '这场预约已有评价（{score} 星）。请核对草稿，再次保存会更新这条评价。\n{body}',
+      deletedDraft: '原评价已删除。草稿保留了评分、正文和本次选择的文件。请核对后重新发表。',
+      republish: '重新发表',
       expiredPhotos: '部分暂存图片已失效。请再次保存，系统会重新上传这些图片。',
       saved: '评价已保存',
       remove: '删除评价',
@@ -165,6 +167,9 @@ export const mine = defineMessages(
         'The photos were changed in another tab. Check the current selection, keep up to {max} photos and save again.',
       alreadyPublished:
         'This booking already has a published review ({score}/5). Check your draft and save again to update it.\n{body}',
+      deletedDraft:
+        'The original review was deleted. Your draft keeps your rating, text and locally selected files. Check it before publishing again.',
+      republish: 'Publish again',
       expiredPhotos: 'Some photo uploads have expired. Save again to upload those photos.',
       saved: 'Review saved',
       remove: 'Delete review',

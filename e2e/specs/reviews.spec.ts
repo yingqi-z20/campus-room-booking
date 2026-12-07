@@ -23,12 +23,12 @@ async function reviewFiles(page: Page) {
 }
 
 const editorOf = (page: Page) => page.getByRole('dialog', { name: '评价这次使用' });
-async function saveReview(page: Page) {
+async function saveReview(page: Page, button = '保存') {
   const [response] = await Promise.all([
     page.waitForResponse(
       (r) => ['PUT', 'PATCH'].includes(r.request().method()) && r.url().endsWith('/review'),
     ),
-    editorOf(page).getByRole('button', { name: '保存', exact: true }).click(),
+    editorOf(page).getByRole('button', { name: button, exact: true }).click(),
   ]);
   return response;
 }
@@ -381,7 +381,101 @@ test('retries a committed review after its response is lost', async ({ page, sig
     score: 4,
     body: otherBody,
   });
+  // A lost edit can also arrive after its replacement. Return every field to its original
+  // value so this retry must advance the editor sequence even when it changes nothing.
   await edit.click();
+  await stars(1).press('Space');
+  await text.fill(delayedBody);
+  await editor.locator('input[type=file]').setInputFiles((await reviewFiles(page))[0]!);
+  const [delayed] = await Promise.all([
+    page.waitForRequest((r) => r.method() === 'PATCH' && r.url().endsWith('/review')),
+    interruptSave(false),
+  ]);
+  await stars(4).press('Space');
+  await text.fill(otherBody);
+  await editor.getByRole('button', { name: '移除第 1 张图片' }).click();
+  const latest = await saveReview(page);
+  expect(latest.status()).toBe(200);
+  await expect(editor).toHaveCount(0);
+  const late = await page.request.patch(delayed.url(), {
+    headers: delayed.headers(),
+    data: delayed.postData()!,
+  });
+  expect(late.status()).toBe(200);
+  const stored = await page.request.get(`api/v1/bookings/${booking.id}`);
+  expect(((await stored.json()) as BookingOut).review).toMatchObject({
+    score: 4,
+    body: otherBody,
+    photos: [],
+  });
+  await edit.click();
+  await editor.getByRole('button', { name: '删除评价' }).click();
+  await expect(editor).toHaveCount(0);
+});
+
+test('keeps a draft for confirmed republication when another tab deletes the review', async ({
+  page,
+  signIn,
+}) => {
+  await signIn('demo.student1');
+  const past = 'me/bookings?when=past';
+  await page.goto(past);
+  await page.getByRole('button', { name: '评价', exact: true }).first().click();
+  const editor = editorOf(page);
+  const files = await reviewFiles(page);
+  const original = '课后使用评价';
+  const draft = '补充了投影和照明的使用情况';
+  await editor.getByRole('radio', { name: '3 星' }).press('Space');
+  await editor.getByRole('textbox').fill(original);
+  await editor.locator('input[type=file]').setInputFiles(files[0]!);
+  const created = (await (await saveReview(page)).json()) as BookingOut;
+  const edit = (tab: Page) =>
+    tab
+      .getByRole('listitem')
+      .filter({ hasText: original })
+      .getByRole('button', { name: '修改评价' })
+      .click();
+  await edit(page);
+  await editor.getByRole('radio', { name: '4 星' }).press('Space');
+  await editor.getByRole('textbox').fill(draft);
+  await editor.locator('input[type=file]').setInputFiles(files[1]!);
+
+  const other = await page.context().newPage();
+  await other.goto(past);
+  await edit(other);
+  await editorOf(other).getByRole('button', { name: '删除评价' }).click();
+  await expect(editorOf(other)).toHaveCount(0);
+  await other.close();
+
+  let uploads = 0;
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().endsWith('/review/photos')) uploads++;
+  });
+  expect((await saveReview(page)).status()).toBe(404);
+  await expect(editor.getByRole('alert')).toContainText('原评价已删除');
+  await expect(editor.getByRole('textbox')).toHaveValue(draft);
+  await expect(editor.getByRole('radio', { name: '4 星' })).toBeChecked();
+  const preview = editor.getByRole('button', { name: /查看大图/ });
+  await expect(preview).toHaveCount(1);
+  await expect(preview.locator('img')).toHaveAttribute('src', /^blob:/);
+  await expect(editor.getByRole('button', { name: '删除评价' })).toHaveCount(0);
+  const fresh = await page.request.get(`api/v1/bookings/${created.id}`);
+  expect(((await fresh.json()) as BookingOut).review).toBeNull();
+
+  const saved = await saveReview(page, '重新发表');
+  expect(saved.status()).toBe(200);
+  expect(saved.request().method()).toBe('PUT');
+  expect(saved.request().postDataJSON()).toMatchObject({ createOnly: true });
+  const result = ((await saved.json()) as BookingOut).review!;
+  expect(result).toMatchObject({ body: draft, score: 4 });
+  expect(result.photos).toHaveLength(1);
+  expect(result.photos[0]!.id).not.toBe(created.review!.photos[0]!.id);
+  expect(uploads).toBe(1);
+  await page
+    .getByRole('listitem')
+    .filter({ hasText: draft })
+    .getByRole('button', { name: '修改评价' })
+    .click();
   await editor.getByRole('button', { name: '删除评价' }).click();
   await expect(editor).toHaveCount(0);
 });

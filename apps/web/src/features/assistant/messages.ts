@@ -27,6 +27,7 @@ export const assistant = defineMessages(
     sendHint: 'Enter 发送，Shift + Enter 换行',
     failed: '没有得到回复：{message}',
     clarifyFallback: '请说明想查哪项资源或哪条记录。查可预约时段时，请附上日期。',
+    reversedBookingDates: '开始日期（{from}）晚于结束日期（{to}）。你想查哪一天到哪一天的预约？',
     endOfBookings: '符合条件的预约只到第 {page} 页。',
     noMatchingBookings: '目前没有符合条件的预约。仍可按上一页的序号查看预约的最新状态。',
     endOfNotifications: '已是最后一页，没有更早的匹配通知。',
@@ -54,6 +55,7 @@ export const assistant = defineMessages(
       checkin_none: '无需签到',
       checkin_app: '在“我的预约”签到',
       checkin_qr: '到场扫码签到',
+      checkinClosed: '签到已截止',
       restrictedUntil: '预约限制至 {time}',
       unrestricted: '当前没有预约限制',
       attendanceTotals:
@@ -118,6 +120,8 @@ export const assistant = defineMessages(
     failed: 'No answer: {message}',
     clarifyFallback:
       'Which resource or record would you like to look up? Include a date when looking for available times.',
+    reversedBookingDates:
+      'The start date ({from}) comes after the end date ({to}). Which dates should I use to look up your bookings?',
     endOfBookings: 'The last page of matching bookings is page {page}.',
     noMatchingBookings:
       'No bookings currently match. You can still ask about a booking by its number on the previous page.',
@@ -149,6 +153,7 @@ export const assistant = defineMessages(
       checkin_none: 'No check-in required',
       checkin_app: 'Check in from My bookings',
       checkin_qr: 'Scan the QR code on site',
+      checkinClosed: 'Check-in has closed',
       restrictedUntil: 'Booking restricted until {time}',
       unrestricted: 'You have no active booking restrictions',
       attendanceTotals:

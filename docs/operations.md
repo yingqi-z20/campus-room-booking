@@ -335,7 +335,7 @@ docker compose logs --tail 50 migrate api worker
   curl -sI https://example.edu/rooms/ | grep -i cache-control
   ```
 
-  应当是 `no-cache`；是 `max-age=…` 时，是 nginx `server` 里的 `expires` 改写了它，在 `location` 里加 `expires off;`。带哈希文件名的脚本和样式、资源照片是有意长期缓存的（`max-age=31536000, immutable`）：内容变了地址也会变，换照片后页面引用的是新地址；
+  应当是 `no-cache`。若看到 `max-age=…`，检查 nginx 的 `server` 是否设置了 `expires`，在 `location` 里加 `expires off;`。带哈希文件名的脚本和样式使用长期缓存（`max-age=31536000, immutable`）。资源照片和评价配图使用 `private, no-store`。升级前已缓存的资源照片仍可能显示，直到浏览器清除缓存或原缓存到期。
 
 - 脚本、样式返回 404 或者内容不对：`server` 里的正则 `location` 截走了这些请求，用 `location ^~ /rooms/`（见 [deploy.md](deploy.md#已有的-nginx)）。
 

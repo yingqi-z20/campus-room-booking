@@ -329,6 +329,9 @@ export const rooms = pgTable(
     index().on(t.departmentId),
     index().on(t.buildingId),
     index().on(t.campusId),
+    index()
+      .on(t.photoId)
+      .where(sql`${t.photoId} is not null`),
   ],
 );
 
@@ -651,6 +654,22 @@ export const reviewPhotos = pgTable(
   (t) => [
     primaryKey({ columns: [t.bookingId, t.position] }),
     check('review_photos_position', sql`${t.position} between 0 and 2`),
+  ],
+);
+
+/** Keep an editor's last accepted attempt across deletion and re-creation of the review. */
+export const reviewEditAttempts = pgTable(
+  'review_edit_attempts',
+  {
+    bookingId: uuid()
+      .notNull()
+      .references(() => bookings.id, { onDelete: 'cascade' }),
+    editorId: uuid().notNull(),
+    sequence: integer().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.bookingId, t.editorId] }),
+    check('review_edit_attempts_sequence', sql`${t.sequence} > 0`),
   ],
 );
 

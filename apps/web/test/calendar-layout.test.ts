@@ -1,11 +1,15 @@
 import type { CalendarBooking } from '@rooms/shared/contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   dayItems,
   overlapGroups,
   rowsOf,
   timeLines,
 } from '../src/features/rooms/calendar-layout.ts';
+
+vi.mock('sonner', () => ({ toast: vi.fn() }));
+vi.stubGlobal('document', { baseURI: 'https://example.edu/rooms/', documentElement: {} });
+const { slotState } = await import('../src/features/rooms/week-calendar.tsx');
 
 const slot = (start: number, end: number) => ({ start, end, label: '' });
 const booking = (start: number, end: number, id: string): CalendarBooking => ({
@@ -51,6 +55,18 @@ describe('rows shared by the days of a week', () => {
     const lines = timeLines([items]);
     expect(lines).toEqual([510, 540, 570, 600]);
     expect(items.map((item) => rowsOf(lines, item))).toEqual(['1 / 3', '2 / 4']);
+  });
+
+  it('shows an overlapping slot as past once it starts and keeps actual approvals visible', () => {
+    const day = '2026-12-07';
+    const span = slot(540, 600);
+    const retained = { ...booking(510, 570, 'retained'), status: 'approved' as const };
+    const now = { day, minute: span.start };
+    expect(slotState(day, span, [], { day, minute: 539 }, [retained])).toBe('blocked');
+    expect(slotState(day, span, [], now, [retained])).toBe('past');
+    const approved = { ...booking(540, 600, 'aligned'), status: 'approved' as const };
+    expect(slotState(day, span, [approved], now)).toBe('taken');
+    expect(slotState(day, span, [{ ...approved, mine: true }], now)).toBe('mine');
   });
 
   it('keeps a multi-slot booking on its slots and gives one crossing a closure its own card', () => {

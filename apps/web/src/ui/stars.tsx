@@ -78,7 +78,7 @@ export function Rating({ rating }: { rating: RoomSummary['rating'] }) {
   if (rating.average === null || rating.count === 0) {
     return <span className="shrink-0 pt-0.5 text-xs text-faint">{t('rooms.card.noRating')}</span>;
   }
-  const score = format.number(Math.round(rating.average * 10) / 10);
+  const score = format.number(rating.average);
   return (
     <span className="flex shrink-0 items-center gap-1 text-sm text-ink">
       <Star className="size-4 fill-warm text-warm" aria-hidden />

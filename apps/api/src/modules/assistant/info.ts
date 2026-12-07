@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { clock, formatSpan, zonedClock, type Span } from '@rooms/shared';
 import {
   AssistantAttendance,
@@ -25,10 +26,13 @@ import { roomReviews } from '../reviews/service.ts';
 import { comparePublicRatings, roomRatingJoin, type PublicRatingRow } from '../reviews/visible.ts';
 import { matchingRooms } from '../rooms/codes.ts';
 import {
+  CATALOG_ORDER,
   hasAllTags,
   loadContacts,
   loadGallery,
   loadRooms,
+  RATING_ORDER,
+  ROOM_LOCATIONS,
   roomCalendar,
   toSummary,
 } from '../rooms/queries.ts';
@@ -46,7 +50,14 @@ const definitions = {
     'Look up or compare public resource details, ratings, reviews, rules, calendar, contacts or photos. Dates are optional. For rankings use highestRated or minRating.',
   ],
   bookings: [
-    MyBookingArgs,
+    MyBookingArgs.extend({
+      newList: z
+        .boolean()
+        .optional()
+        .describe(
+          'Set true when the user starts a new list or asks to clear earlier filters. Supply all filters for the new list, even when requesting a later page.',
+        ),
+    }),
     'Read the signed-in applicant’s bookings, decisions and check-in times. Use both from and to for a single day. Use item for a previously shown booking.',
   ],
   attendance: [
@@ -71,27 +82,48 @@ export const infoTools: ToolSpec[] = topics.map((topic) => {
   return { ...tool, parameters };
 });
 
+function bookingWhen(query: Extract<AssistantInfoQuery, { topic: 'bookings' }>) {
+  return (
+    query.when ??
+    (query.item || query.from || query.to || query.status?.length ? 'all' : 'upcoming')
+  );
+}
+
 export function readInfoQuery(
   name: string,
   args: unknown,
   history: History,
-): AssistantInfoQuery | null {
+): AssistantInfoQuery | AssistantClarifyReply | null {
   const topic = topics.find((key) => infoToolName(key) === name);
   if (!topic || typeof args !== 'object' || args === null || Array.isArray(args)) return null;
+  const newList = topic === 'bookings' && 'newList' in args ? args.newList : false;
+  if (typeof newList !== 'boolean') return null;
   const parsed = AssistantInfoQuery.safeParse({ ...args, topic });
   if (!parsed.success) return null;
   let q = parsed.data;
   // An item refers to the displayed record even if it no longer matches the list filters.
   if ((q.topic === 'bookings' || q.topic === 'notifications') && q.item !== undefined)
     return { topic: q.topic, item: q.item };
-  if (q.topic === 'bookings' && q.page !== undefined) {
-    const { topic, page, ...filters } = q;
-    if (!Object.keys(filters).length) {
-      const previous = lastList(history, topic);
-      if (previous?.query.topic === topic) q = { ...previous.query, page };
+  if (q.topic === 'bookings' && q.page !== undefined && !newList) {
+    const { topic, page, status, ...filters } = q;
+    const previous = lastList(history, topic)?.query;
+    if (previous?.topic === topic) {
+      const keys = Object.keys(filters) as (keyof typeof filters)[];
+      const previousFilters = { ...previous, when: bookingWhen(previous) };
+      const sameStatus =
+        status === undefined || isDeepStrictEqual(new Set(status), new Set(previous.status));
+      if (sameStatus && keys.every((key) => filters[key] === previousFilters[key])) {
+        q = { ...previous, page };
+      }
     }
   }
-  if (q.topic === 'bookings' && q.from && q.to && q.from > q.to) return null;
+  if (q.topic === 'bookings' && q.from && q.to && q.from > q.to) {
+    return {
+      kind: 'clarify',
+      message: null,
+      detail: { reason: 'reversedBookingDates', from: q.from, to: q.to },
+    };
+  }
   if (q.topic === 'bookings' && q.resource && q.resourceNameContains) return null;
   if (q.topic === 'notifications' && q.older) {
     const prev = lastList(history, 'notifications');
@@ -187,10 +219,10 @@ async function lookupRooms(
       const rows = await q.query<NamedRef & PublicRatingRow & { exact: boolean }>(sql`
       select r.id, r.code, r.name, r.name_en as "nameEn", ${term ? sql`m.exact` : sql`false`} as exact,
              ${ranked ? sql`rating_avg, rating_count` : sql`null as rating_avg, 0 as rating_count`}
-      from rooms r ${ranked ? roomRatingJoin : sql``}
+      ${ranked ? sql`${ROOM_LOCATIONS} ${roomRatingJoin}` : sql`from rooms r`}
       ${term ? sql`join (${matchingRooms(term, sql`r.enabled`)}) m on m.id = r.id` : sql``}
       where ${sql.join(filters, sql` and `)}
-      order by ${ranked ? sql`rating_avg desc nulls last, rating_count desc,` : sql``} r.code, r.id
+      order by ${ranked ? RATING_ORDER : sql`r.code, r.id`}
       limit ${LIMIT + 1}`);
       const namedId = rows.length === 1 && rows[0]?.exact ? rows[0].id : undefined;
       const matches = ranked && !namedId ? rows.filter((r) => r.rating_avg !== null) : rows;
@@ -208,8 +240,14 @@ async function lookupRooms(
       for (const r of matches) selected.set(r.id, r);
     }
   }
-  const ordered = [...selected.values()];
-  if (ranked) ordered.sort(comparePublicRatings);
+  let ordered = [...selected.values()];
+  if (ranked && groups.length > 1 && ordered.length > 1) {
+    // Seed the stable rating sort with the database's catalog order across all search terms.
+    const catalog = await q.query<{ id: string }>(sql`
+      select r.id ${ROOM_LOCATIONS} where r.id = any(${sql.param([...selected.keys()])}::uuid[])
+      order by ${CATALOG_ORDER}`);
+    ordered = catalog.map(({ id }) => selected.get(id)!).sort(comparePublicRatings);
+  }
   // Reserve space for each named resource in a comparison, then fill from the ranked list.
   for (const r of ordered) {
     if (onPage.size === LIMIT) break;
@@ -325,9 +363,7 @@ export async function lookupInfo(
         q,
         userId,
         {
-          when:
-            query.when ??
-            (id || query.from || query.to || query.status?.length ? 'all' : 'upcoming'),
+          when: bookingWhen(query),
           status: query.status,
           page: id ? 1 : (query.page ?? 1),
           pageSize: LIMIT,

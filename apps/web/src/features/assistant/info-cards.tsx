@@ -6,18 +6,22 @@ import type {
   AssistantRequest,
 } from '@rooms/shared/contracts';
 import { Link } from 'react-router';
+import { serverNowMs } from '../../app/session.tsx';
 import { useFormat } from '../../i18n/format.ts';
 import { useI18n } from '../../i18n/index.ts';
 import { toQuery } from '../../lib/base.ts';
+import { useCampusNow } from '../../lib/now.ts';
 import { AttendanceBadge, StatusBadge } from '../../ui/badge.tsx';
 import { Button } from '../../ui/button.tsx';
 import { Card } from '../../ui/layout.tsx';
 import { NotificationRow } from '../../ui/notification-row.tsx';
 import { Rating } from '../../ui/stars.tsx';
+import { checkinView } from '../mine/checkin.ts';
 import { RuleList, useLocationOf } from '../rooms/room-page.tsx';
 import { RoomContacts, RoomPhotos } from '../rooms/room-photos.tsx';
 
 type RoomFacts = Extract<AssistantFacts, { topic: 'rooms' }>;
+type Booking = Extract<AssistantFacts, { topic: 'bookings' }>['items'][number];
 const linkClass = 'font-medium text-brand hover:underline';
 
 function DirectoryLink({
@@ -198,6 +202,28 @@ function ResourceFacts({
   );
 }
 
+function BookingCheckin({ booking }: { booking: Booking }) {
+  const { t } = useI18n();
+  const format = useFormat();
+  useCampusNow(); // Re-evaluate at the same campus-minute changes as My bookings.
+  const view = checkinView(booking, serverNowMs());
+  const { mode, opensAt, closesAt, attendance, checkedInAt } = booking.checkin;
+  if (mode === 'none') return <p>{t('assistant.info.checkin_none')}</p>;
+  const method = t(mode === 'app' ? 'roomAdmin.badges.checkinApp' : 'roomAdmin.badges.checkinQr');
+  return (
+    <>
+      <p>
+        {view === 'open-app' || view === 'open-qr' ? t(`assistant.info.checkin_${mode}`) : method}
+        {opensAt && closesAt && ` · ${format.instant(opensAt)} – ${format.instant(closesAt)}`}
+      </p>
+      {view === 'closed' && <p>{t('assistant.info.checkinClosed')}</p>}
+      {attendance === 'checked_in' && checkedInAt && (
+        <p>{t('mine.checkin.at', { time: format.instant(checkedInAt) })}</p>
+      )}
+    </>
+  );
+}
+
 export function InfoCards({
   facts,
   query,
@@ -330,17 +356,7 @@ export function InfoCards({
               </p>
               {b.outcome.reason && <p>{tr(`outcomes.${b.outcome.reason}`)}</p>}
               {b.outcome.note && <p>{b.outcome.note}</p>}
-              {b.status === 'approved' && (
-                <p>
-                  {t(`assistant.info.checkin_${b.checkin.mode}`)}
-                  {b.checkin.opensAt &&
-                    b.checkin.closesAt &&
-                    ` · ${format.instant(b.checkin.opensAt)} – ${format.instant(b.checkin.closesAt)}`}
-                </p>
-              )}
-              {b.status === 'approved' && b.checkin.checkedInAt && (
-                <p>{t('mine.checkin.at', { time: format.instant(b.checkin.checkedInAt) })}</p>
-              )}
+              {b.status === 'approved' && <BookingCheckin booking={b} />}
             </article>
           ))}
           <Link className={linkClass} to="/me/bookings?when=all">

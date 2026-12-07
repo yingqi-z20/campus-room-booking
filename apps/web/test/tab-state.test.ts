@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addToCart, cartSnapshot } from '../src/features/booking/cart.ts';
-import { claimTabState, onTabStateReset, resetTabState } from '../src/lib/tab-state.ts';
+import {
+  assistantStorageKey,
+  claimTabState,
+  onTabStateReset,
+  resetTabState,
+} from '../src/lib/tab-state.ts';
 
 /** Enough of the Web Storage API for these tests (Node has no sessionStorage). */
 class MemoryStorage {
@@ -58,6 +63,21 @@ describe('tab state', () => {
     expect(storage.getItem('rooms.assistant.v1')).toBeNull();
     expect(storage.getItem('unrelated')).toBe('kept');
     expect(storage.getItem('rooms.owner')).toBe('user-b');
+  });
+
+  it('migrates a legacy assistant conversation only for its recorded owner', () => {
+    const chat = JSON.stringify([{ role: 'user', text: 'When is my booking?' }]);
+    claimTabState('user-a');
+    storage.setItem('rooms.assistant.v1', chat);
+    claimTabState('user-a');
+    expect(storage.getItem(assistantStorageKey('user-a'))).toBe(chat);
+    expect(storage.getItem('rooms.assistant.v1')).toBeNull();
+
+    resetTabState();
+    storage.setItem('rooms.assistant.v1', chat);
+    claimTabState('user-b');
+    expect(storage.getItem(assistantStorageKey('user-b'))).toBeNull();
+    expect(storage.getItem('rooms.assistant.v1')).toBeNull();
   });
 
   it('drops everything on sign-out', () => {

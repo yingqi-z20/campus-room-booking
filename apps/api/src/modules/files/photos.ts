@@ -127,9 +127,12 @@ export async function storePhotoUpload(
 
 /** Check current visibility before opening either variant, even for a previously issued URL. */
 export async function authorizePhotoRead(q: Queryable, viewerId: string, fileId: string) {
-  const file = await q.one<{ kind: PhotoKind }>(sql`
-    select f.kind from files f where f.id = ${fileId} and
-      (f.kind = 'room_photo' or (f.kind = 'review_photo' and exists (
+  const file = await q.one<{ id: string }>(sql`
+    select f.id from files f where f.id = ${fileId} and (
+      (f.kind = 'room_photo' and (
+        exists (select 1 from rooms r where r.photo_id = f.id) or
+        exists (select 1 from room_photos p where p.file_id = f.id)
+      )) or (f.kind = 'review_photo' and exists (
         select 1 from review_photos p
         join reviews v on v.booking_id = p.booking_id
         join bookings b on b.id = v.booking_id
@@ -138,5 +141,4 @@ export async function authorizePhotoRead(q: Queryable, viewerId: string, fileId:
           (${visibleReview('v', 'b')} or v.user_id = ${viewerId} or ${roomPredicate(viewerId, 'manage')})
       )))`);
   if (!file) throw new AppError('NOT_FOUND');
-  return file.kind;
 }

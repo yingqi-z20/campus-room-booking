@@ -56,8 +56,7 @@ test('the assistant finds bookable times, looks up resource facts and reads my b
     await send('LIB-A2 评分多少？');
     const data = page.getByRole('article').filter({ hasText: 'LIB-A2' }).first();
     const { average, count } = detail.rating;
-    const rating =
-      average === null ? '暂无评价' : `评分 ${Math.round(average * 10) / 10}（${count} 条评价）`;
+    const rating = average === null ? '暂无评价' : `评分 ${average}（${count} 条评价）`;
     await expect(data).toContainText(rating);
     await page.reload();
     await expect(data).toContainText(rating);

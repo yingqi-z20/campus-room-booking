@@ -1,4 +1,5 @@
 import {
+  MissingBookingReview,
   PHOTO_UPLOAD_FIELD,
   ReviewPhotoIds,
   type AttendanceRecord,
@@ -101,16 +102,40 @@ export function conflictingReview(err: unknown) {
   return current.success ? current.data : null;
 }
 
+export const wasReviewDeleted = (err: unknown) =>
+  isApiError(err, 'NOT_FOUND') && MissingBookingReview.safeParse(err.data).success;
+
 const ambiguousWrite = (err: unknown) => !isApiError(err) || err.status === 0 || err.status >= 500;
 
 const samePhotoIds = (ids: string[] | undefined, current: string[]) =>
   ids?.length === current.length && ids.every((id, i) => id === current[i]);
+
+/** getRandomValues also works when the site is served over local HTTP. */
+function newEditorId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join('-');
+}
 
 export function useSaveReview(booking: BookingOut, success: string) {
   const refresh = useRefresh();
   const staged = useRef(new WeakMap<File, string>());
   const baseline = useRef<Pick<ReviewPatch, 'score' | 'body'> | null>(booking.review);
   const uncertain = useRef<ReviewPatch | null>(null);
+  const editorId = useRef<string | null>(null);
+  const sequence = useRef(0);
+  const nextAttempt = () => ({
+    editorId: (editorId.current ??= newEditorId()),
+    sequence: ++sequence.current,
+  });
   const save = useMutation({
     mutationFn: async ({
       review,
@@ -125,7 +150,7 @@ export function useSaveReview(booking: BookingOut, success: string) {
         let initial = baseline.current;
         let expectedPhotoIds = review.expectedPhotoIds;
         if (!initial) {
-          const submitted = { ...review, photoIds, createOnly: true };
+          const submitted = { ...review, photoIds, createOnly: true, editAttempt: nextAttempt() };
           try {
             return await api.put<BookingOut>(path, submitted);
           } catch (err) {
@@ -157,6 +182,7 @@ export function useSaveReview(booking: BookingOut, success: string) {
           }
         }
         const patch: ReviewPatch = {
+          editAttempt: nextAttempt(),
           expectedPhotoIds,
           photoIds,
           score: review.score === initial.score ? undefined : review.score,
@@ -165,6 +191,11 @@ export function useSaveReview(booking: BookingOut, success: string) {
         try {
           return await api.patch<BookingOut>(path, patch);
         } catch (err) {
+          if (wasReviewDeleted(err)) {
+            baseline.current = null;
+            uncertain.current = null;
+            throw err;
+          }
           // A disconnected request, unreadable response or gateway failure can hide a commit.
           const ambiguous = ambiguousWrite(err);
           if (ambiguous) {
@@ -214,7 +245,11 @@ export function useSaveReview(booking: BookingOut, success: string) {
     meta: { success, quietErrors: true },
     onSuccess: refresh,
   });
-  return { save, stagedId: (file: File) => staged.current.get(file) };
+  return {
+    save,
+    stagedId: (file: File) => staged.current.get(file),
+    forgetUpload: (file: File) => staged.current.delete(file),
+  };
 }
 
 export function useDeleteReview(success: string) {

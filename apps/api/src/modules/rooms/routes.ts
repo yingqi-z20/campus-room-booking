@@ -103,17 +103,14 @@ export function roomRoutes(ctx: AppContext): FastifyPluginAsyncZod {
       { config: fileDownload('image/webp'), schema: { params: FileParams } },
       async (req, reply) => {
         const viewer = requireAuth(req).user.id;
-        const kind = await authorizePhotoRead(ctx.db, viewer, req.params.id);
+        await authorizePhotoRead(ctx.db, viewer, req.params.id);
         const variant = req.params.variant.replace(/\.webp$/, '') as Variant;
         const file = await openImage(ctx.config.uploads.dir, req.params.id, variant);
         if (!file) throw new AppError('NOT_FOUND');
         return reply
           .type('image/webp')
           .header('content-length', file.size)
-          .header(
-            'cache-control',
-            kind === 'review_photo' ? 'private, no-store' : 'private, max-age=31536000, immutable',
-          )
+          .header('cache-control', 'private, no-store')
           .send(file.stream);
       },
     );
