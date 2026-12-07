@@ -202,7 +202,13 @@ function RoomView({ room }: { room: RoomDetail }) {
         description={room.enabled ? t('rooms.calendar.hint') : t('rooms.calendar.notBookable')}
         className="mb-5"
       >
-        <WeekCalendar room={room} week={week} onWeek={setWeek} selectable={room.enabled} />
+        <WeekCalendar
+          room={room}
+          week={week}
+          onWeek={setWeek}
+          selectable={room.enabled}
+          manages={room.canManage}
+        />
       </Card>
 
       <RoomReviewsCard roomId={room.id} />

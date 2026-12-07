@@ -106,6 +106,7 @@ export const rooms = defineMessages(
       pendingMine: '我已申请',
       approved: '已占用',
       approvedMine: '我的预约',
+      blocked: '整段不可预约',
       past: '已过',
       legend: '图例',
       legendFree: '空闲，可申请',
@@ -122,6 +123,8 @@ export const rooms = defineMessages(
       today: '今天',
       jump: '跳到日期',
       applicant: '申请人：{name}',
+      details: '显示预约详情',
+      detailsOwnOnly: '只显示你自己预约的用途和人数，他人预约的申请人和用途不公开。',
     },
     reviews: {
       title: '匿名评价',
@@ -242,6 +245,7 @@ export const rooms = defineMessages(
       pendingMine: 'You requested',
       approved: 'Taken',
       approvedMine: 'Your booking',
+      blocked: 'Whole slot unavailable',
       past: 'Past',
       legend: 'Legend',
       legendFree: 'Free',
@@ -258,6 +262,9 @@ export const rooms = defineMessages(
       today: 'Today',
       jump: 'Go to date',
       applicant: 'Applicant: {name}',
+      details: 'Show booking details',
+      detailsOwnOnly:
+        "Only the purpose and headcount of your own bookings are shown; other people's stay private.",
     },
     reviews: {
       title: 'Anonymous reviews',
