@@ -400,6 +400,7 @@ describe('operations endpoints', () => {
       ['/admin/import/{kind}/apply', 'post', 'file'],
       ['/admin/rooms/{id}/photo', 'put', 'photo'],
       ['/admin/rooms/{id}/gallery', 'post', 'photo'],
+      ['/bookings/{id}/review/photos', 'post', 'photo'],
     ] as const) {
       const binary = { type: 'string', format: 'binary' };
       const image = { contentType: 'image/jpeg, image/png, image/webp' };

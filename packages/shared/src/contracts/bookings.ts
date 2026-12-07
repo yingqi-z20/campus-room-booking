@@ -14,6 +14,7 @@ import {
   Text,
 } from './common.ts';
 import { CheckinMode, Person } from './rooms.ts';
+import { ReviewPhotos } from './photos.ts';
 
 export const BOOKING_STATUSES = [
   'pending',
@@ -139,7 +140,14 @@ export const BookingOut = z.object({
     decidedAt: Instant.nullable(),
   }),
   checkin: CheckinState,
-  review: z.object({ score: z.number().int(), body: z.string(), hidden: z.boolean() }).nullable(),
+  review: z
+    .object({
+      score: z.number().int(),
+      body: z.string(),
+      hidden: z.boolean(),
+      photos: ReviewPhotos,
+    })
+    .nullable(),
   applicant: Person,
   createdAt: Instant,
 });

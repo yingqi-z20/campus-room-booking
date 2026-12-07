@@ -42,7 +42,7 @@ export function attendanceRoutes(ctx: AppContext): FastifyPluginAsyncZod {
     );
     app.get('/me/attendance', { schema: { response: { 200: AttendanceRecord } } }, async (req) => {
       const userId = requireAuth(req).user.id;
-      return attendanceRecord(ctx.db, userId, userId);
+      return ctx.db.readSnapshot((q) => attendanceRecord(q, userId, userId));
     });
 
     app.post(
@@ -53,7 +53,10 @@ export function attendanceRoutes(ctx: AppContext): FastifyPluginAsyncZod {
     app.get(
       '/admin/users/:id/attendance',
       { schema: { params: IdParams, response: { 200: AttendanceRecord } } },
-      async (req) => attendanceRecord(ctx.db, requireAuth(req).user.id, req.params.id),
+      async (req) => {
+        const viewerId = requireAuth(req).user.id;
+        return ctx.db.readSnapshot((q) => attendanceRecord(q, viewerId, req.params.id));
+      },
     );
     app.get(
       '/admin/restrictions',

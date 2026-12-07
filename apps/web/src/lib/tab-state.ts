@@ -7,13 +7,21 @@
 const PREFIX = 'rooms.';
 const OWNER_KEY = 'rooms.owner';
 const listeners = new Set<() => void>();
+let resetCount = 0;
+
+export const tabStateVersion = (): number => resetCount;
+export const assistantStorageKey = (userId: string): string => `rooms.assistant.v2.${userId}`;
 
 /** Runs `listener` whenever the tab's work in progress is dropped (to reset in-memory copies). */
-export function onTabStateReset(listener: () => void): void {
+export function onTabStateReset(listener: () => void): () => void {
   listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export function resetTabState(): void {
+  resetCount++;
   try {
     for (let i = sessionStorage.length - 1; i >= 0; i--) {
       const key = sessionStorage.key(i);
@@ -30,6 +38,14 @@ export function claimTabState(userId: string | null): void {
   if (userId === null) return; // signed out by expiry: kept until someone signs in
   try {
     const owner = sessionStorage.getItem(OWNER_KEY);
+    const previousChat = sessionStorage.getItem('rooms.assistant.v1');
+    if (previousChat !== null) {
+      // An unowned legacy chat may be a reply that arrived after its author's sign-out.
+      const key = assistantStorageKey(userId);
+      sessionStorage.removeItem('rooms.assistant.v1');
+      if (owner === userId && sessionStorage.getItem(key) === null)
+        sessionStorage.setItem(key, previousChat);
+    }
     if (owner !== userId) {
       if (owner !== null) resetTabState();
       sessionStorage.setItem(OWNER_KEY, userId);

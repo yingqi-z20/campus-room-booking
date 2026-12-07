@@ -1,4 +1,5 @@
 import { mondayOf } from '@rooms/shared';
+import { AssistantClarifyReply, AssistantInfoReply } from '@rooms/shared/contracts';
 import type {
   AssistantOption,
   AssistantQuery,
@@ -23,6 +24,7 @@ import {
   useId,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -30,15 +32,17 @@ import {
 import { Link } from 'react-router';
 import { toast } from 'sonner';
 import { NotFound } from '../../app/guards.tsx';
-import { useSite } from '../../app/session.tsx';
+import { useSite, useUser } from '../../app/session.tsx';
 import { useFormat } from '../../i18n/format.ts';
 import { useI18n } from '../../i18n/index.ts';
 import { errorMessage } from '../../lib/errors.ts';
 import { useTitle } from '../../lib/hooks.ts';
+import { assistantStorageKey, onTabStateReset, tabStateVersion } from '../../lib/tab-state.ts';
 import { Badge } from '../../ui/badge.tsx';
 import { Button, LinkButton, cn } from '../../ui/button.tsx';
 import { Textarea } from '../../ui/field.tsx';
 import { Notice, PageHeader } from '../../ui/layout.tsx';
+import { Rating } from '../../ui/stars.tsx';
 import {
   CART_LIMIT,
   coveringRow,
@@ -49,7 +53,8 @@ import {
 } from '../booking/cart.ts';
 import { useLocationOf, type RoomLinkState } from '../rooms/room-page.tsx';
 import { useAskAssistant } from './api.ts';
-import { historyTurn } from './history.ts';
+import { conversationHistory, historyTurn } from './history.ts';
+import { InfoCards } from './info-cards.tsx';
 
 type Turn =
   | { id: number; role: 'user'; text: string }
@@ -62,10 +67,26 @@ function resultHeading(t: ReturnType<typeof useI18n>['t'], reply: SearchResult):
   return t(reply.unconfirmed ? 'assistant.unconfirmed' : 'assistant.noResults');
 }
 
-const STORAGE_KEY = 'rooms.assistant.v1';
+function clarifyMessage(t: ReturnType<typeof useI18n>['t'], reply: AssistantClarifyReply): string {
+  if (reply.message) return reply.message;
+  if (reply.detail?.reason === 'reversedBookingDates') {
+    const { from, to } = reply.detail;
+    return t('assistant.reversedBookingDates', { from, to });
+  }
+  if (reply.detail?.reason === 'endOfBookings') {
+    return t('assistant.endOfBookings', { page: reply.detail.lastPage });
+  }
+  if (reply.detail?.reason === 'noMatchingBookings') return t('assistant.noMatchingBookings');
+  if (reply.detail?.reason === 'endOfNotifications') return t('assistant.endOfNotifications');
+  if (reply.detail?.reason === 'itemOutOfRange') {
+    const { count } = reply.detail;
+    return count ? t('assistant.itemOutOfRange', { count }) : t('assistant.emptyPreviousList');
+  }
+  return t('assistant.clarifyFallback');
+}
+
 /** Turns kept on screen and in this tab; the server reads only the last few. */
 const MAX_TURNS = 20;
-const MAX_HISTORY = 8;
 const MAX_MESSAGE = 1000;
 const PENDING_ID = 'assistant-pending';
 
@@ -75,7 +96,8 @@ const nextId = () => ++lastId;
 const isReply = (value: unknown): value is AssistantReply => {
   if (typeof value !== 'object' || value === null) return false;
   const r = value as { kind?: unknown; message?: unknown; query?: unknown; options?: unknown };
-  if (r.kind === 'clarify') return r.message === null || typeof r.message === 'string';
+  if (r.kind === 'clarify') return AssistantClarifyReply.safeParse(value).success;
+  if (r.kind === 'info') return AssistantInfoReply.safeParse(value).success;
   return (
     r.kind === 'results' &&
     typeof r.query === 'object' &&
@@ -99,9 +121,9 @@ function upgrade(reply: AssistantReply): AssistantReply {
 }
 
 /** The conversation survives a visit to a room page and a reload, in this tab only. */
-function loadTurns(): Turn[] {
+function loadTurns(userId: string): Turn[] {
   try {
-    const parsed: unknown = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? '[]');
+    const parsed: unknown = JSON.parse(sessionStorage.getItem(assistantStorageKey(userId)) ?? '[]');
     if (!Array.isArray(parsed)) return [];
     return parsed
       .flatMap((value): Turn[] => {
@@ -120,10 +142,11 @@ function loadTurns(): Turn[] {
   }
 }
 
-function saveTurns(turns: readonly Turn[]) {
+function saveTurns(userId: string, turns: readonly Turn[]) {
   try {
-    if (turns.length === 0) sessionStorage.removeItem(STORAGE_KEY);
-    else sessionStorage.setItem(STORAGE_KEY, JSON.stringify(turns));
+    const key = assistantStorageKey(userId);
+    if (turns.length === 0) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, JSON.stringify(turns));
   } catch {
     // Storage full or unavailable: the conversation lasts until the page is left.
   }
@@ -132,14 +155,15 @@ function saveTurns(turns: readonly Turn[]) {
 function historyOf(
   turns: readonly Turn[],
   t: ReturnType<typeof useI18n>['t'],
-): AssistantRequest['history'] {
-  return turns.slice(-MAX_HISTORY).map((turn) => {
-    if (turn.role === 'user') return { role: 'user', content: turn.text };
-    const fallback = t(
-      turn.reply.kind === 'clarify' ? 'assistant.clarifyFallback' : 'assistant.unconfirmed',
-    );
-    return historyTurn(turn.reply, fallback);
-  });
+): Pick<AssistantRequest, 'history' | 'earlierLists'> {
+  return conversationHistory(
+    turns.map((turn) => {
+      if (turn.role === 'user') return { role: 'user', content: turn.text };
+      const fallback =
+        turn.reply.kind === 'clarify' ? clarifyMessage(t, turn.reply) : t('assistant.unconfirmed');
+      return historyTurn(turn.reply, fallback);
+    }),
+  );
 }
 
 /** Carries the head count into the booking form, unless the person has filled it in. */
@@ -153,14 +177,20 @@ const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)'
 
 export function AssistantPage() {
   const site = useSite();
-  return site.assistant ? <Assistant /> : <NotFound />;
+  const user = useUser();
+  const version = useSyncExternalStore(onTabStateReset, tabStateVersion);
+  return site.assistant && user ? (
+    <Assistant key={`${user.id}:${version}`} userId={user.id} version={version} />
+  ) : (
+    <NotFound />
+  );
 }
 
-function Assistant() {
+function Assistant({ userId, version }: { userId: string; version: number }) {
   const { t } = useI18n();
   useTitle(t('assistant.title'));
   const ask = useAskAssistant();
-  const [turns, setTurns] = useState<Turn[]>(loadTurns);
+  const [turns, setTurns] = useState<Turn[]>(() => loadTurns(userId));
   const [text, setText] = useState('');
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -168,7 +198,9 @@ function Assistant() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollTo = useRef<string | null>(null);
 
-  useEffect(() => saveTurns(turns), [turns]);
+  useEffect(() => {
+    if (version === tabStateVersion()) saveTurns(userId, turns);
+  }, [turns, userId, version]);
 
   // The waiting message, then the new exchange from its question, comes into view.
   useEffect(() => {
@@ -181,29 +213,39 @@ function Assistant() {
     });
   }, [turns, pending]);
 
-  const send = async (raw: string) => {
-    const message = raw.trim().slice(0, MAX_MESSAGE);
+  const send = async (
+    presetMessage?: string,
+    lookup?: Pick<AssistantRequest, 'roomInfo' | 'bookingInfo'>,
+    context: readonly Turn[] = turns,
+  ) => {
+    const message = (presetMessage ?? text).trim().slice(0, MAX_MESSAGE);
     if (!message || ask.isPending) return;
-    const fallback = t('assistant.clarifyFallback');
     setError(null);
     setPending(message);
-    setText('');
+    if (presetMessage === undefined) setText('');
     setAnnouncement(t('assistant.thinking'));
     scrollTo.current = PENDING_ID;
     try {
-      const reply = await ask.mutateAsync({ message, history: historyOf(turns, t) });
+      const reply = await ask.mutateAsync({ message, ...lookup, ...historyOf(context, t) });
+      if (version !== tabStateVersion()) return;
       const question: Turn = { id: nextId(), role: 'user', text: message };
       const answer: Turn = { id: nextId(), role: 'assistant', reply };
       setTurns((prev) => [...prev, question, answer].slice(-MAX_TURNS));
       setAnnouncement(
         reply.kind === 'clarify'
-          ? (reply.message ?? fallback)
-          : [reply.message, resultHeading(t, reply)].filter(Boolean).join(' '),
+          ? clarifyMessage(t, reply)
+          : [
+              reply.message,
+              reply.kind === 'info'
+                ? t(`assistant.info.${reply.facts.topic}`)
+                : resultHeading(t, reply),
+            ]
+              .filter(Boolean)
+              .join(' '),
       );
       scrollTo.current = `turn-${question.id}`;
     } catch (err) {
-      // Nothing typed is lost: the words go back into the box.
-      setText((current) => (current.trim() ? current : message));
+      if (presetMessage === undefined) setText((current) => current || text);
       setError(t('assistant.failed', { message: errorMessage(err) }));
       setAnnouncement('');
     } finally {
@@ -242,19 +284,33 @@ function Assistant() {
         <Intro busy={ask.isPending} onPick={(example) => void send(example)} />
       ) : (
         <ol className="flex flex-col gap-5" aria-label={t('assistant.conversation')}>
-          {turns.map((turn) =>
-            turn.role === 'user' ? (
-              <Question key={turn.id} id={`turn-${turn.id}`} text={turn.text} />
-            ) : (
+          {turns.map((turn, index) => {
+            if (turn.role === 'user') {
+              return <Question key={turn.id} id={`turn-${turn.id}`} text={turn.text} />;
+            }
+            const { reply } = turn;
+            return (
               <Answer key={turn.id}>
-                {turn.reply.kind === 'clarify' ? (
-                  <Bubble>{turn.reply.message ?? t('assistant.clarifyFallback')}</Bubble>
+                {reply.kind === 'clarify' ? (
+                  <Bubble>{clarifyMessage(t, reply)}</Bubble>
+                ) : reply.kind === 'info' ? (
+                  <div className="flex flex-col gap-3">
+                    {reply.message && <Bubble>{reply.message}</Bubble>}
+                    <InfoCards
+                      facts={reply.facts}
+                      query={reply.query}
+                      busy={ask.isPending}
+                      onLookup={(message, lookup) =>
+                        void send(message, lookup, turns.slice(0, index + 1))
+                      }
+                    />
+                  </div>
                 ) : (
-                  <Results reply={turn.reply} />
+                  <Results reply={reply} />
                 )}
               </Answer>
-            ),
-          )}
+            );
+          })}
           {pending !== null ? (
             <>
               <Question text={pending} />
@@ -276,7 +332,7 @@ function Assistant() {
       <Composer
         text={text}
         onText={setText}
-        onSend={() => void send(text)}
+        onSend={() => void send()}
         busy={ask.isPending}
         error={error}
         inputRef={inputRef}
@@ -292,6 +348,7 @@ function Intro({ busy, onPick }: { busy: boolean; onPick: (example: string) => v
     t('assistant.intro.example1'),
     t('assistant.intro.example2'),
     t('assistant.intro.example3'),
+    t('assistant.intro.example4'),
   ];
   return (
     <section
@@ -332,7 +389,7 @@ function Question({ id, text }: { id?: string; text: string }) {
   const { t } = useI18n();
   return (
     <li id={id} className="flex scroll-mt-32 justify-end pl-10 md:scroll-mt-20">
-      <p className="max-w-xl rounded-2xl rounded-br-md bg-brand px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-on-brand">
+      <p className="max-w-xl rounded-2xl rounded-br-md bg-brand px-4 py-2.5 text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap text-on-brand">
         <span className="sr-only">{t('assistant.youSaid')}</span>
         {text}
       </p>
@@ -360,7 +417,7 @@ function Answer({ id, children }: { id?: string; children: ReactNode }) {
 
 function Bubble({ children }: { children: ReactNode }) {
   return (
-    <div className="w-fit max-w-xl rounded-2xl rounded-tl-md border border-line bg-surface px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-ink">
+    <div className="w-fit max-w-xl rounded-2xl rounded-tl-md border border-line bg-surface px-4 py-2.5 text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap text-ink">
       {children}
     </div>
   );
@@ -413,6 +470,8 @@ function directorySearch(query: AssistantQuery): string {
   if (query.campus) params.set('campus', query.campus.id);
   if (query.attendees > 1) params.set('seats', String(query.attendees));
   if (query.tags.length > 0) params.set('tags', query.tags.map((tag) => tag.id).join(','));
+  if (query.minRating !== undefined) params.set('minRating', String(query.minRating));
+  if (query.highestRated || query.minRating !== undefined) params.set('sort', 'ratingDesc');
   const search = params.toString();
   return search ? `?${search}` : '';
 }
@@ -434,6 +493,10 @@ function QuerySummary({ query }: { query: AssistantQuery }) {
     ...query.tags.map((tag) => format.name(tag)),
     query.campus ? format.name(query.campus) : null,
     query.resource ? t('assistant.query.keyword', { word: query.resource }) : null,
+    query.highestRated ? t('assistant.query.highestRated') : null,
+    query.minRating !== undefined
+      ? t('assistant.query.minRating', { score: format.number(query.minRating) })
+      : null,
     ...query.keywords.map((word) => t('assistant.query.keyword', { word })),
   ].filter((term) => term !== null);
   return (
@@ -513,6 +576,7 @@ function RoomOptions({
         <Users className="size-4 shrink-0" aria-hidden />
         {t('rooms.card.capacity', { count: room.capacity })}
       </p>
+      {room.rating && <Rating rating={room.rating} />}
       <div className="mt-auto border-t border-line pt-3">
         <p className="flex items-center gap-1.5 text-xs text-muted">
           <Clock className="size-3.5 shrink-0" aria-hidden />

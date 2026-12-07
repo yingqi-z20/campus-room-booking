@@ -16,12 +16,12 @@ export type ChatMessage =
 export interface ToolSpec {
   name: string;
   description: string;
-  parameters: Record<string, unknown>;
+  parameters?: Record<string, unknown>;
 }
 
 export interface ChatResult {
   text: string | null;
-  /** The first call of an offered tool; `raw` is its arguments as sent (to echo back). */
+  /** The first call of an offered tool, with the argument string for replaying it. */
   call: { id: string; name: string; args: unknown; raw: string } | null;
 }
 
@@ -30,10 +30,55 @@ type AssistantConfig = NonNullable<AppConfig['assistant']>;
 export const TIMEOUT_MS = 30_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 
+const numericArgs = new Set(['attendees', 'duration', 'minRating', 'days', 'item', 'page']);
+const booleanArgs = new Set(['highestRated', 'unread', 'older', 'newList']);
+const textListArgs: Record<string, readonly string[]> = {
+  find_rooms: ['tags', 'keywords'],
+  get_room_info: ['resources', 'sections', 'tags'],
+  get_my_bookings: ['status'],
+};
+const optionalTextArgs = new Set([
+  'campus',
+  'building',
+  'department',
+  'from',
+  'to',
+  'when',
+  'earliest',
+  'latest',
+  'resource',
+  'resourceNameContains',
+]);
+const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+
+function modelNumber(value: unknown): unknown {
+  if (typeof value !== 'string' || !decimal.test(value.trim())) return value;
+  return Number(value);
+}
+
+/** Tolerate quoted scalars, singleton text lists and placeholders at the provider boundary. */
+function normalizeToolArgs(name: string, args: unknown): unknown {
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) return args;
+  const fields = { ...(args as Record<string, unknown>) };
+  for (const [key, value] of Object.entries(fields)) {
+    const trimmed = typeof value === 'string' ? value.trim() : undefined;
+    if (value === null || (trimmed === '' && optionalTextArgs.has(key))) {
+      if (name === 'find_rooms' && key === 'resource') fields[key] = null;
+      else delete fields[key];
+    } else if (booleanArgs.has(key) && (trimmed === 'true' || trimmed === 'false'))
+      fields[key] = trimmed === 'true';
+    else if (numericArgs.has(key)) fields[key] = modelNumber(value);
+    else if (trimmed && textListArgs[name]?.includes(key)) fields[key] = [trimmed];
+    else if (name === 'show_options' && key === 'options' && Array.isArray(value)) {
+      fields[key] = value.map(modelNumber);
+    }
+  }
+  return fields;
+}
+
 /**
  * One round with an OpenAI-compatible chat completions endpoint, offering some tools.
- * Only the request text, the conversation, catalog names and room descriptions are sent;
- * never personal data.
+ * The caller supplies the projection appropriate to the current question.
  */
 export async function chatWithTools(
   cfg: AssistantConfig,
@@ -51,8 +96,12 @@ export async function chatWithTools(
       body: JSON.stringify({
         model: cfg.model,
         messages,
-        tools: tools.map((tool) => ({ type: 'function', function: tool })),
-        tool_choice: 'auto',
+        ...(tools.length
+          ? {
+              tools: tools.map((tool) => ({ type: 'function', function: tool })),
+              tool_choice: 'auto',
+            }
+          : {}),
         temperature: 0,
         stream: false,
       }),
@@ -79,7 +128,13 @@ export async function chatWithTools(
     const call = c as { id?: unknown; function?: { name?: unknown; arguments?: unknown } };
     const tool = tools.find((t) => t.name === call.function?.name);
     if (!tool) continue;
-    const given = call.function?.arguments;
+    let given = call.function?.arguments;
+    if (
+      tool.parameters === undefined &&
+      (given == null || (typeof given === 'string' && !given.trim()))
+    ) {
+      given = {};
+    }
     const raw = typeof given === 'string' ? given : JSON.stringify(given ?? {});
     let args: unknown = given;
     if (typeof given === 'string') {
@@ -90,7 +145,10 @@ export async function chatWithTools(
       }
     }
     const id = typeof call.id === 'string' && call.id ? call.id.slice(0, 100) : `call_${i + 1}`;
-    return { text: content || null, call: { id, name: tool.name, args, raw } };
+    return {
+      text: content || null,
+      call: { id, name: tool.name, args: normalizeToolArgs(tool.name, args), raw },
+    };
   }
   return { text: content || null, call: null };
 }

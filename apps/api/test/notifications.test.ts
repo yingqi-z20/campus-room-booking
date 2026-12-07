@@ -24,6 +24,31 @@ async function list(query = '', who = user) {
 }
 
 describe('notifications', () => {
+  it('pages across microsecond timestamps and resumes a saved millisecond cursor', async () => {
+    const recipient = await signIn(t);
+    const ids = Array.from({ length: 3 }, () => crypto.randomUUID())
+      .sort()
+      .reverse();
+    await t.ctx.db.query(sql`
+      insert into notifications (id, op_id, user_id, type, payload, created_at)
+      select id, gen_random_uuid(), ${recipient.userId}, 'booking_approved',
+             '{"count":1,"items":[],"reason":null,"note":null,"until":null}'::jsonb,
+             timestamptz '2026-12-07 09:00:00.123456+00' + case when n <= 2 then interval '3 microseconds' else interval '0' end
+      from unnest(${sql.param(ids)}::uuid[]) with ordinality as input(id, n)`);
+    const first = await list('?limit=1', recipient);
+    expect(first.items.map((n) => n.id)).toEqual(ids.slice(0, 1));
+    const second = await list(`?limit=1&cursor=${first.nextCursor}`, recipient);
+    expect(second.items.map((n) => n.id)).toEqual(ids.slice(1, 2));
+    const legacy = Buffer.from(JSON.stringify([second.items[0]!.createdAt, ids[1]])).toString(
+      'base64url',
+    );
+    for (const cursor of [legacy, second.nextCursor]) {
+      const last = await list(`?limit=1&cursor=${cursor}`, recipient);
+      expect(last.items.map((n) => n.id)).toEqual(ids.slice(2));
+      expect(last.nextCursor).toBeNull();
+    }
+  });
+
   it('lists merged notifications and tracks what was read', async () => {
     const room = await w.room();
     const batch = await book(user.client, [

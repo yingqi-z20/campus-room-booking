@@ -7,6 +7,7 @@ test('books from the week calendar; the manager approves one and rejects the oth
   person,
   db,
   today,
+  phone,
 }) => {
   const room = await db.room('KJ-402');
   // Two weeks ahead, past the demo bookings: Tuesday and Wednesday afternoon.
@@ -60,6 +61,32 @@ test('books from the week calendar; the manager approves one and rejects the oth
     ).n;
   const before = await unread();
   const manager = await person('demo.teacher');
+  // The room's calendar names the applicant and the purpose once the manager asks for them.
+  await manager.goto(`room/${room.id}?week=${monday}`);
+  const requested = manager.getByRole('button', {
+    name: new RegExp(`^${zhShortDay(tuesday)} 13:30–15:10`),
+  });
+  await expect(requested).toHaveAccessibleName(/有待审$/);
+  await expect(requested).not.toContainText('课题组周会');
+  const details = manager.getByRole('switch', { name: '显示预约详情' });
+  await expect(details).not.toBeChecked();
+  await details.click();
+  await expect(requested).toContainText('演示 · 陈同学 (demo.student2)');
+  await expect(requested).toContainText('课题组周会');
+  await expect(requested).toContainText('8 人');
+  await expect(requested).toHaveAccessibleDescription(/课题组周会/);
+  if (!phone) {
+    // The slot grew with the details; the other days' rows grew with it.
+    const top = async (day: string) =>
+      Math.round(
+        (await manager
+          .getByRole('button', { name: new RegExp(`^${zhShortDay(day)} 15:10–16:50`) })
+          .boundingBox())!.y,
+      );
+    expect(await top(monday)).toBe(await top(tuesday));
+  }
+  await expectNoOverflow(manager);
+  await snap(manager, 'room-calendar-details');
   await manager.goto('admin/approvals');
   await expect(manager.getByRole('heading', { level: 1, name: '待审批' })).toBeVisible();
   const label = (day: string) => `${room.code} ${zhShortDay(day)} 13:30–15:10 演示 · 陈同学`;
@@ -93,6 +120,20 @@ test('books from the week calendar; the manager approves one and rejects the oth
   await expect(row(wednesday)).toContainText('未通过');
   await expect(row(wednesday)).toContainText('当天有学院活动');
   await snap(page, 'my-bookings');
+
+  // The applicant can have the calendar spell out their own bookings, and nobody else's;
+  // the choice stays with the tab.
+  await page.goto(`room/${room.id}?week=${monday}`);
+  await expect(slot(wednesday)).toBeVisible();
+  await expect(page.getByText('课题组周会')).toHaveCount(0);
+  await page.getByRole('switch', { name: '显示预约详情' }).click();
+  await expect(page.getByText('课题组周会')).toBeVisible();
+  await expect(page.getByText('他人预约的申请人和用途不公开')).toBeVisible();
+  await expect(page.getByText('demo.student2')).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('switch', { name: '显示预约详情' })).toBeChecked();
+  await expect(page.getByText('课题组周会')).toBeVisible();
+  await expectNoOverflow(page);
 });
 
 test('adds sessions by teaching week and from CSV, then submits them as one batch', async ({

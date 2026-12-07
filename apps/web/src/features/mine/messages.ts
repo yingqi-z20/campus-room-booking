@@ -65,6 +65,18 @@ export const mine = defineMessages(
       body: '评价内容',
       bodyHint: '匿名展示给其他用户，最多 1000 字；可以不写。',
       bodyPlaceholder: '设备、环境、使用体验等',
+      photos: '评价图片',
+      photoAlt: '评价图片，第 {index} 张，共 {count} 张',
+      addPhotos: '添加图片',
+      removePhoto: '移除第 {index} 张图片',
+      photoHint: '最多 {max} 张，支持 JPEG、PNG 和 WebP。',
+      tooManyPhotos: '每条评价最多添加 {max} 张图片，请重新选择。',
+      photosChanged: '配图已在其他页面更改。请核对当前图片，最多保留 {max} 张，再次保存。',
+      alreadyPublished:
+        '这场预约已有评价（{score} 星）。请核对草稿，再次保存会更新这条评价。\n{body}',
+      deletedDraft: '原评价已删除。草稿保留了评分、正文和本次选择的文件。请核对后重新发表。',
+      republish: '重新发表',
+      expiredPhotos: '部分暂存图片已失效。请再次保存，系统会重新上传这些图片。',
       saved: '评价已保存',
       remove: '删除评价',
       removed: '评价已删除',
@@ -72,9 +84,9 @@ export const mine = defineMessages(
     },
     attendance: {
       counting_one:
-        '近 {days} 天内你有 {count} 次爽约；累计 {threshold} 次将暂停预约 {restrict} 天。无法按时使用时，请在开始前撤销预约。',
+        '近 {days} 天内有 {count} 次爽约计入下一次预约限制。累计 {threshold} 次将暂停预约 {restrict} 天。无法按时使用时，请在开始前撤销预约。',
       counting_other:
-        '近 {days} 天内你有 {count} 次爽约；累计 {threshold} 次将暂停预约 {restrict} 天。无法按时使用时，请在开始前撤销预约。',
+        '近 {days} 天内有 {count} 次爽约计入下一次预约限制。累计 {threshold} 次将暂停预约 {restrict} 天。无法按时使用时，请在开始前撤销预约。',
     },
   },
   {
@@ -145,6 +157,20 @@ export const mine = defineMessages(
       body: 'Review',
       bodyHint: 'Shown anonymously to others; up to 1000 characters, optional.',
       bodyPlaceholder: 'Equipment, environment, how it went',
+      photos: 'Review photos',
+      photoAlt: 'Review photo {index} of {count}',
+      addPhotos: 'Add photos',
+      removePhoto: 'Remove photo {index}',
+      photoHint: 'Up to {max} photos in JPEG, PNG or WebP format.',
+      tooManyPhotos: 'Choose up to {max} photos per review.',
+      photosChanged:
+        'The photos were changed in another tab. Check the current selection, keep up to {max} photos and save again.',
+      alreadyPublished:
+        'This booking already has a published review ({score}/5). Check your draft and save again to update it.\n{body}',
+      deletedDraft:
+        'The original review was deleted. Your draft keeps your rating, text and locally selected files. Check it before publishing again.',
+      republish: 'Publish again',
+      expiredPhotos: 'Some photo uploads have expired. Save again to upload those photos.',
       saved: 'Review saved',
       remove: 'Delete review',
       removed: 'Review deleted',
@@ -153,9 +179,9 @@ export const mine = defineMessages(
     },
     attendance: {
       counting_one:
-        'You have {count} no-show in the last {days} days; at {threshold} you cannot book for {restrict} days. If you cannot make it, cancel before the start.',
+        '{count} no-show in the rolling {days}-day window counts toward your next booking restriction. When the count reaches {threshold}, a {restrict}-day restriction begins. If you cannot make it, cancel before the start.',
       counting_other:
-        'You have {count} no-shows in the last {days} days; at {threshold} you cannot book for {restrict} days. If you cannot make it, cancel before the start.',
+        '{count} no-shows in the rolling {days}-day window count toward your next booking restriction. When the count reaches {threshold}, a {restrict}-day restriction begins. If you cannot make it, cancel before the start.',
     },
   },
 );

@@ -1,11 +1,13 @@
 import { z } from 'zod';
 import { NamedRef } from './auth.ts';
 import { Code } from './catalog.ts';
+import { Photo as RoomPhoto } from './photos.ts';
 import {
   Day,
   DaySlots,
   Id,
   Instant,
+  LocaleSchema,
   LongText,
   Minute,
   OptionalText,
@@ -57,15 +59,12 @@ export const DEFAULT_RULES: RoomRules = {
 };
 export const DEFAULT_CHECKIN: CheckinRules = { mode: 'none', openBefore: 15, closeAfter: 15 };
 
-export const RoomPhotoMediaType = z.enum(['image/jpeg', 'image/png', 'image/webp']);
-export const ROOM_PHOTO_UPLOAD_FIELD = 'photo';
-export const RoomPhotoUploadBody = z
-  .object({ [ROOM_PHOTO_UPLOAD_FIELD]: z.file().describe('Resource photo') })
-  .catchall(z.string());
-
-/** Image URLs relative to the application base (the web client sets `<base href>`). */
-export const RoomPhoto = z.object({ id: Id, thumb: z.string(), large: z.string() });
-export type RoomPhoto = z.infer<typeof RoomPhoto>;
+export {
+  Photo as RoomPhoto,
+  PhotoMediaType as RoomPhotoMediaType,
+  PHOTO_UPLOAD_FIELD as ROOM_PHOTO_UPLOAD_FIELD,
+  PhotoUploadBody as RoomPhotoUploadBody,
+} from './photos.ts';
 /** Photos a room may have besides its cover. */
 export const MAX_GALLERY_PHOTOS = 8;
 
@@ -126,12 +125,30 @@ export type RoomDetail = z.infer<typeof RoomDetail>;
 
 export const ROOM_SCOPES = ['bookable', 'managed', 'editable'] as const;
 
+export const ROOM_LIST_SORTS = [
+  'default',
+  'capacityAsc',
+  'capacityDesc',
+  'ratingDesc',
+  'nameAsc',
+  'nameDesc',
+  'codeAsc',
+  'codeDesc',
+] as const;
+
 /** Each of a stored code's 64 characters can fold to up to three, including combining marks. */
 export const RoomCodeSpelling = RequiredText(64 * 3);
 export const MAX_ROOM_LOOKUP_CODES = 100;
+export const MAX_ROOM_SEARCH_LENGTH = 120;
 
 export const RoomListQuery = PageQuery.extend({
-  q: Text(100).optional(),
+  sort: z.enum(ROOM_LIST_SORTS).default('default'),
+  /** Interface language for name ordering. Defaults to the reader's language. */
+  sortLocale: LocaleSchema.optional(),
+  q: Text(MAX_ROOM_SEARCH_LENGTH).optional(),
+  /** Continue a resource lookup at its best matching code or name, before other filters. */
+  matchResource: RequiredText(MAX_ROOM_SEARCH_LENGTH).optional(),
+  minRating: z.coerce.number().min(1).max(5).optional(),
   campusId: Id.optional(),
   buildingId: Id.optional(),
   departmentId: Id.optional(),

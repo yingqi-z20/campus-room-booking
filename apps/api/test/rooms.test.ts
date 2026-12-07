@@ -6,13 +6,18 @@ import {
   type CalendarResponse,
   type RoomCodeMatches,
   type RoomDetail,
+  RoomListQuery,
   type RoomPage,
+  type RoomPhoto,
+  type RoomReviews,
 } from '@rooms/shared/contracts';
+import type { SQL } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { sql } from '../src/db/client.ts';
+import { sql, type Queryable } from '../src/db/client.ts';
 import { randomToken } from '../src/lib/ids.ts';
+import { listRooms } from '../src/modules/rooms/queries.ts';
 import {
   API,
   errorCode,
@@ -22,7 +27,7 @@ import {
   type SignedIn,
   type TestApp,
 } from './support/app.ts';
-import { seedCatalog } from './support/fixtures.ts';
+import { seedBatch, seedCatalog } from './support/fixtures.ts';
 import {
   book,
   createBookingApp,
@@ -262,6 +267,162 @@ describe('room records', () => {
 });
 
 describe('room list and calendar', () => {
+  it('continues the best Unicode name matches before applying directory filters', async () => {
+    const prefix = 'a'.repeat(100);
+    const nameEn = `${prefix} Straße`;
+    const term = `${prefix} STRASSE`;
+    const small = await w.room({ nameEn, capacity: 10 });
+    const large = await w.room({ nameEn, capacity: 20 });
+    const partial = await w.room({ nameEn: `${nameEn} Annex`, capacity: 40 });
+    const params = new URLSearchParams({ q: term, matchResource: term, minCapacity: '15' });
+    const lookup = async () => {
+      const res = await user.client.get(`${API}/rooms?${params.toString()}`);
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json<RoomPage>().items.map((r) => r.id);
+    };
+    expect(await lookup()).toEqual([large]);
+    params.set('minCapacity', '30');
+    expect(await lookup()).toEqual([]);
+    params.delete('minCapacity');
+    params.delete('matchResource');
+    params.set('q', nameEn);
+    expect((await lookup()).sort()).toEqual([small, large, partial].sort());
+  });
+
+  it('requires the public rating before paging and counting directory matches', async () => {
+    const high = await w.room();
+    const low = await w.room();
+    const hidden = await w.room();
+    const unrated = await w.room();
+    const batchId = await seedBatch(t.ctx.db, user.userId);
+    // The two public averages are 4.225 (displayed as 4.23) and 3.96.
+    for (const [roomId, score, firstDay, lastDay] of [
+      [high, 4, 1, 31],
+      [high, 5, 32, 40],
+      [low, 4, 1, 24],
+      [low, 3, 25, 25],
+      [hidden, 5, 1, 1],
+    ] as const) {
+      await t.ctx.db.query(sql`
+        with used as (
+          insert into bookings (id, batch_id, user_id, room_id, day, start_min, end_min, status, attendees)
+          select uuidv7(), ${batchId}, ${user.userId}, ${roomId}, ${TODAY}::date - n, 480, 570, 'approved', 1
+          from generate_series(${firstDay}::int, ${lastDay}::int) n returning id, user_id, room_id
+        )
+        insert into reviews (booking_id, user_id, room_id, score, body, hidden)
+        select id, user_id, room_id, ${score}, '', ${roomId === hidden} from used`);
+    }
+    const url = `${API}/rooms?ids=${[high, low, hidden, unrated].join(',')}&pageSize=1`;
+    for (const [filter, total, ids] of [
+      ['minRating=1&sort=ratingDesc', 2, [high]],
+      ['minRating=3.96&sort=ratingDesc&page=2', 2, [low]],
+      ['minRating=4', 1, [high]],
+      ['minRating=4.23', 1, [high]],
+      ['minRating=4.23&page=2', 1, []],
+      ['minRating=4.24', 0, []],
+    ] as const) {
+      const res = await user.client.get(`${url}&${filter}`);
+      expect(res.statusCode, res.body).toBe(200);
+      const page = res.json<RoomPage>();
+      expect(page.total).toEqual(total);
+      expect(page.items.map((r) => r.id)).toEqual(ids);
+    }
+    const listed = await user.client.get(`${url}&minRating=4.23`);
+    const reviews = await user.client.get(`${API}/rooms/${high}/reviews`);
+    const rating = listed.json<RoomPage>().items[0]!.rating;
+    expect(rating).toEqual({ average: 4.23, count: 40 });
+    expect(reviews.json<RoomReviews>()).toMatchObject(rating);
+  });
+
+  it('sorts the filtered directory before paging and breaks ties in catalog order', async () => {
+    const two = await w.room({ code: 'A-2', name: '北京教室', nameEn: 'Zulu', capacity: 40 });
+    const ten = await w.room({ code: 'A-10', name: '上海教室', nameEn: 'Alpha', capacity: 10 });
+    const padded = await w.room({ code: 'A-02', name: '北京教室', capacity: 40 });
+    const url = `${API}/rooms?ids=${two},${ten},${padded}`;
+    const page = async (query: string) => {
+      const res = await user.client.get(`${url}&${query}`);
+      expect(res.statusCode, res.body).toBe(200);
+      const { items, total } = res.json<RoomPage>();
+      return { ids: items.map((r) => r.id), total };
+    };
+    for (const [query, ids] of [
+      ['', [padded, ten, two]],
+      ['sort=capacityAsc', [ten, padded, two]],
+      ['sort=capacityDesc', [padded, two, ten]],
+      ['sort=nameAsc', [padded, two, ten]],
+      ['sort=nameDesc', [ten, padded, two]],
+      ['sort=nameAsc&sortLocale=en', [ten, two, padded]],
+      ['sort=nameDesc&sortLocale=en', [padded, two, ten]],
+      ['sort=codeAsc', [padded, two, ten]],
+      ['sort=codeDesc', [ten, padded, two]],
+      ['sort=codeAsc&pageSize=1&page=2', [two]],
+      ['sort=capacityDesc&pageSize=1&page=2', [two]],
+      ['sort=capacityAsc&pageSize=1&page=4', []],
+    ] as const) {
+      expect(await page(query), query).toEqual({ ids, total: 3 });
+    }
+    expect(errorCode(await user.client.get(`${url}&sort=unknown`))).toBe('VALIDATION_FAILED');
+
+    await t.ctx.db.query(sql`
+      insert into room_day_exceptions (room_id, day, slots) values (${padded}, '2026-12-08', '[]')`);
+    const free = 'day=2026-12-08&start=480&end=570&pageSize=1';
+    expect(await page(free)).toEqual({ ids: [ten], total: 2 });
+    expect(await page(`${free}&sort=capacityDesc`)).toEqual({ ids: [two], total: 2 });
+    expect(await page(`${free}&sort=codeAsc&page=2`)).toEqual({ ids: [ten], total: 2 });
+  });
+
+  it('sorts all 20,001 open rooms while fetching only the requested page', async () => {
+    await t.ctx.db.tx(async (tx) => {
+      await tx.query(sql`savepoint large_directory`);
+      const { campusId, buildingId, departmentId } = await seedCatalog(tx);
+      await tx.query(sql`
+        with created as (
+          insert into rooms (id, code, name, campus_id, building_id, department_id, capacity, qr_token)
+          select uuidv7(), 'SCALE-' || lpad(n::text, 5, '0'), '教室' || n,
+                 ${campusId}, ${buildingId}, ${departmentId}, n, 'qr-scale-' || n
+          from generate_series(1, 20001) n returning id
+        )
+        insert into room_template_assignments (room_id, effective_from, template_id)
+        select id, ${TODAY}, ${w.templateId} from created`);
+      const rowCounts: number[] = [];
+      const measured: Queryable = {
+        async query<T extends object>(statement: SQL) {
+          const rows = await tx.query<T>(statement);
+          rowCounts.push(rows.length);
+          return rows;
+        },
+        one: tx.one.bind(tx),
+      };
+      const available = RoomListQuery.parse({
+        campusId,
+        day: TODAY,
+        start: 500,
+        end: 600,
+        sort: 'capacityDesc',
+        pageSize: 1,
+      });
+      const highest = await listRooms(measured, user.userId, available);
+      expect(highest.total).toBe(20001);
+      expect(highest.items.map((r) => r.capacity)).toEqual([20001]);
+      for (const sort of ['codeAsc', 'nameAsc'] as const) {
+        const page = await listRooms(
+          measured,
+          user.userId,
+          RoomListQuery.parse({
+            campusId,
+            sort,
+            page: 2,
+            pageSize: 24,
+          }),
+        );
+        expect(page.total).toBe(20001);
+        expect(page.items).toHaveLength(24);
+      }
+      expect(Math.max(...rowCounts)).toBe(24);
+      await tx.query(sql`rollback to savepoint large_directory`);
+    });
+  });
+
   it('resolves CSV spellings to an exact or uniquely case-folded bookable room', async () => {
     const lower = await w.room({ code: 'ä-room' });
     const upper = await w.room({ code: 'Ä-ROOM' });
@@ -465,8 +626,8 @@ describe('room list and calendar', () => {
 });
 
 describe('room photos and QR codes', () => {
-  it('stores re-encoded photos and serves them to signed-in users', async () => {
-    const id = await w.room();
+  it('serves the current re-encoded cover to signed-in users even for a disabled room', async () => {
+    const id = await w.room({ enabled: false });
     const upload = multipart('image/png', await png(1200, 900), 'cover.png', 'coverImage');
     const res = await w.school.client.put(
       `${API}/admin/rooms/${id}/photo`,
@@ -474,7 +635,7 @@ describe('room photos and QR codes', () => {
       upload.headers,
     );
     expect(res.statusCode, res.body).toBe(200);
-    const { photo } = res.json<{ photo: { id: string; thumb: string; large: string } }>();
+    const { photo } = res.json<{ photo: RoomPhoto }>();
     expect(photo.thumb).toBe(`api/v1/files/${photo.id}/thumb.webp`);
     expect(photo.large).toBe(`api/v1/files/${photo.id}/large.webp`);
     expect((await adminRoom(w.school.client, id)).photo).toEqual(photo);
@@ -482,7 +643,7 @@ describe('room photos and QR codes', () => {
     const thumb = await user.client.get(`${TEST_BASE}/${photo.thumb}`);
     expect(thumb.statusCode).toBe(200);
     expect(thumb.headers['content-type']).toBe('image/webp');
-    expect(thumb.headers['cache-control']).toBe('private, max-age=31536000, immutable');
+    expect(thumb.headers['cache-control']).toBe('private, no-store');
     const meta = await sharp(thumb.rawPayload).metadata();
     expect([meta.format, meta.width, meta.height]).toEqual(['webp', 480, 360]);
     const large = await sharp(
@@ -493,9 +654,20 @@ describe('room photos and QR codes', () => {
     const anonymous = await t.app.inject({ method: 'GET', url: `${TEST_BASE}/${photo.thumb}` });
     expect(anonymous.statusCode).toBe(401);
 
+    const replacement = await w.school.client.put(
+      `${API}/admin/rooms/${id}/photo`,
+      upload.payload,
+      upload.headers,
+    );
+    expect(replacement.statusCode, replacement.body).toBe(200);
+    const cover = replacement.json<{ photo: RoomPhoto }>().photo;
+    expect((await user.client.get(`${TEST_BASE}/${cover.thumb}`)).statusCode).toBe(200);
+    expect((await user.client.get(`${TEST_BASE}/${photo.large}`)).statusCode).toBe(404);
+
     const removed = await w.school.client.del(`${API}/admin/rooms/${id}/photo`);
     expect(removed.statusCode, removed.body).toBe(200);
     expect((await adminRoom(w.school.client, id)).photo).toBeNull();
+    expect((await user.client.get(`${TEST_BASE}/${cover.thumb}`)).statusCode).toBe(404);
   });
 
   it('rejects files that are not images and editors without rights', async () => {
@@ -624,6 +796,7 @@ describe('room galleries and contacts', () => {
 
     const removed = await w.school.client.del(`${API}/admin/rooms/${id}/gallery/${ids[3]}`);
     expect(removed.statusCode, removed.body).toBe(200);
+    expect((await user.client.get(`${TEST_BASE}/${page.gallery[3]?.large}`)).statusCode).toBe(404);
     expect((await adminRoom(w.school.client, id)).gallery.map((p) => p.id)).toEqual(
       reversed.filter((x) => x !== ids[3]),
     );

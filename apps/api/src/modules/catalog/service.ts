@@ -3,6 +3,7 @@ import type {
   CatalogKind,
   CatalogResponse,
   CatalogUsage,
+  NamedRef,
   TermInput,
 } from '@rooms/shared/contracts';
 import type { z } from 'zod';
@@ -13,6 +14,7 @@ import { AppError } from '../../lib/errors.ts';
 import { uuidv7 } from '../../lib/ids.ts';
 import { loadAccess, recheckSchoolAdmin, requireSchoolAdmin } from '../access/access.ts';
 import { audit } from '../audit/audit.ts';
+import { roomCodeKey } from '../rooms/codes.ts';
 
 type EntryInput = z.output<typeof CatalogEntryInput>;
 type TermFields = z.output<typeof TermInput>;
@@ -33,6 +35,60 @@ export async function getCatalog(q: Queryable): Promise<CatalogResponse> {
               from terms) as terms`);
   if (!row) throw new Error('catalog query returned no row');
   return row;
+}
+
+/** Resolve each required code exactly, or by a unique case-folded match across the catalog. */
+export async function resolveTagCodes(q: Queryable, codes: readonly string[]) {
+  const requested = [...new Set(codes)];
+  if (requested.length === 0) return [];
+  const rows = await q.query<{
+    id: string;
+    code: string;
+    name: string;
+    name_en: string | null;
+  }>(sql`
+    select id, code, name, name_en from (
+      select t.id, t.code, t.name, t.name_en, input.spelling, input.ord,
+             count(*) over (partition by input.ord) as matches
+      from unnest(${sql.param(requested)}::text[]) with ordinality as input(spelling, ord)
+      join tags t on ${roomCodeKey(sql`t.code`)} = ${roomCodeKey(sql`input.spelling`)}
+    ) candidates where code = spelling or matches = 1 order by ord`);
+  if (rows.length !== requested.length) return null;
+  return [...new Map(rows.map((row) => [row.id, row])).values()];
+}
+
+/** Resolve exact codes and names first. A shortened building name needs confirmation. */
+export function matchingLocations(
+  q: Queryable,
+  table: 'campuses' | 'buildings' | 'departments',
+  term: string,
+  campusId: string | undefined,
+  limit: number,
+) {
+  const key = roomCodeKey(sql`${term}::text`);
+  const code = roomCodeKey(sql`l.code`);
+  const name = roomCodeKey(sql`l.name`);
+  const english = roomCodeKey(sql`l.name_en`);
+  const building = table === 'buildings';
+  // 逸夫楼 can refer to 逸夫教学楼. Offer the catalog name for confirmation.
+  const prefix = building && term.endsWith('楼') && term.length >= 3 ? term.slice(0, -1) : null;
+  return q.query<NamedRef & { campus: NamedRef | null; suggestion: boolean }>(sql`
+    with candidates as (
+      select l.id, l.code, l.name, l.name_en as "nameEn", l.sort,
+             ${building ? sql`json_build_object('id', c.id, 'code', c.code, 'name', c.name, 'nameEn', c.name_en)` : sql`null`} as campus,
+             case when l.code = ${term} then 1 when ${code} = ${key} then 2
+                  when ${key} in (${name}, ${english}) then 3
+                  when strpos(${code}, ${key}) > 0 or strpos(${name}, ${key}) > 0 or strpos(${english}, ${key}) > 0 then 4
+                  ${prefix ? sql`when starts_with(l.name, ${prefix}) and right(l.name, 1) = '楼' then 5` : sql``}
+             end as rank
+      from ${sql.identifier(table)} l
+      ${building ? sql`join campuses c on c.id = l.campus_id` : sql``}
+      ${building && campusId ? sql`where l.campus_id = ${campusId}` : sql``}
+    )
+    select id, code, name, "nameEn", campus, rank = 5 as suggestion from (
+      -- Partial matches and possible abbreviations belong on the same choice card.
+      select * from candidates where rank is not null order by least(rank, 4) fetch first row with ties
+    ) best order by rank, sort, code, id limit ${limit}`);
 }
 
 const counted = (table: string, column: string, where = '') =>

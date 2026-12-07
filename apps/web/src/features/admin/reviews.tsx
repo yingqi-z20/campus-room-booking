@@ -14,6 +14,7 @@ import { ConfirmDialog } from '../../ui/dialog.tsx';
 import { Select } from '../../ui/field.tsx';
 import { Card, EmptyState, ErrorState, Loading, PageHeader } from '../../ui/layout.tsx';
 import { Stars } from '../../ui/stars.tsx';
+import { ReviewPhotos } from '../../ui/review-photos.tsx';
 import { Pager } from '../../ui/table.tsx';
 import { useAdminReviews, useModerateReview, type Query } from './api.ts';
 import { RoomCombobox } from './room-combobox.tsx';
@@ -176,6 +177,7 @@ function ReviewRow({ review: r, onModerate }: { review: AdminReview; onModerate:
         >
           {r.body || t('reviewAdmin.noBody')}
         </p>
+        <ReviewPhotos photos={r.photos} />
         <p className="mt-1.5 text-xs text-muted">
           {caps.administrator ? (
             <Link to={`/admin/users/${r.reviewer.id}`} className="hover:text-brand hover:underline">
@@ -246,6 +248,7 @@ function ModerateDialog({ review, onClose }: { review: AdminReview; onClose: () 
       <blockquote className="mb-4 rounded-lg bg-paper px-3 py-2 text-sm break-words whitespace-pre-line text-ink">
         <Stars value={review.score} label={t('reviewAdmin.stars', { stars: review.score })} />
         <span className="mt-1 block">{review.body || t('reviewAdmin.noBody')}</span>
+        <ReviewPhotos photos={review.photos} />
       </blockquote>
     </ConfirmDialog>
   );

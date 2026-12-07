@@ -3,11 +3,10 @@ import type { AppContext } from '../../context.ts';
 import { sql, type Tx } from '../../db/client.ts';
 import type { Actor } from '../../http/request.ts';
 import { AppError } from '../../lib/errors.ts';
-import { uuidv7 } from '../../lib/ids.ts';
 import { assertRoomAccess, roomPredicate } from '../access/access.ts';
 import { audit } from '../audit/audit.ts';
-import { processPhoto, removeImage, storeImage } from '../files/images.ts';
-import { loadGallery, photoUrls } from './queries.ts';
+import { photoUrls, storePhotoUpload } from '../files/photos.ts';
+import { loadGallery } from './queries.ts';
 
 async function assertEditable(ctx: AppContext, actor: Actor, roomId: string) {
   const room = await ctx.db.one<{ allowed: boolean }>(sql`
@@ -33,27 +32,15 @@ async function storeUpload(
   ctx: AppContext,
   actor: Actor,
   roomId: string,
-  upload: Buffer,
+  readUpload: () => Promise<Buffer>,
   link: (tx: Tx, fileId: string, departmentId: string) => Promise<void>,
 ): Promise<string> {
-  const image = await processPhoto(upload);
-  const fileId = uuidv7();
-  const dir = ctx.config.uploads.dir;
-  await storeImage(dir, fileId, image);
-  try {
-    await ctx.db.tx(async (tx) => {
+  return storePhotoUpload(ctx, actor, 'room_photo', readUpload, {
+    link: async (tx, id) => {
       const departmentId = await lockEditable(tx, actor, roomId);
-      await tx.query(sql`
-        insert into files (id, kind, sha256, width, height, bytes, created_by)
-        values (${fileId}, 'room_photo', ${image.sha256}, ${image.width}, ${image.height},
-                ${image.variants.large.length}, ${actor.userId})`);
-      await link(tx, fileId, departmentId);
-    });
-  } catch (err) {
-    await removeImage(dir, fileId);
-    throw err;
-  }
-  return fileId;
+      await link(tx, id, departmentId);
+    },
+  });
 }
 
 /** Adds a photo at the end of the room's gallery (at most MAX_GALLERY_PHOTOS). */
@@ -61,7 +48,7 @@ export async function addGalleryPhoto(
   ctx: AppContext,
   actor: Actor,
   roomId: string,
-  upload: Buffer,
+  readUpload: () => Promise<Buffer>,
 ): Promise<{ photo: RoomPhoto }> {
   await assertEditable(ctx, actor, roomId);
   // Refuse a full gallery before the work of processing the image; checked again below.
@@ -71,7 +58,7 @@ export async function addGalleryPhoto(
   if ((count?.n ?? 0) >= MAX_GALLERY_PHOTOS) {
     throw new AppError('GALLERY_FULL', { params: { max: MAX_GALLERY_PHOTOS } });
   }
-  const fileId = await storeUpload(ctx, actor, roomId, upload, async (tx, id, departmentId) => {
+  const fileId = await storeUpload(ctx, actor, roomId, readUpload, async (tx, id, departmentId) => {
     const current = await tx.one<{ n: number; next: number }>(sql`
       select count(*)::int as n, coalesce(max(position) + 1, 0)::int as next
       from room_photos where room_id = ${roomId}`);
@@ -161,10 +148,10 @@ export async function setRoomPhoto(
   ctx: AppContext,
   actor: Actor,
   roomId: string,
-  upload: Buffer,
+  readUpload: () => Promise<Buffer>,
 ): Promise<{ photo: RoomPhoto }> {
   await assertEditable(ctx, actor, roomId);
-  const fileId = await storeUpload(ctx, actor, roomId, upload, async (tx, id, departmentId) => {
+  const fileId = await storeUpload(ctx, actor, roomId, readUpload, async (tx, id, departmentId) => {
     await tx.query(sql`
       update rooms set photo_id = ${id}, revision = revision + 1 where id = ${roomId}`);
     await audit(tx, actor, {

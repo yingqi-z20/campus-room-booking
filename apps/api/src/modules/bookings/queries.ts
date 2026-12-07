@@ -9,6 +9,9 @@ import type { z } from 'zod';
 import { sql, type Queryable } from '../../db/client.ts';
 import { AppError } from '../../lib/errors.ts';
 import { roomPredicate } from '../access/access.ts';
+import { photoUrls } from '../files/photos.ts';
+import { reviewPhotoIds } from '../reviews/photos.ts';
+import { matchingRoomIds, roomCodeKey } from '../rooms/codes.ts';
 
 interface Row {
   id: string;
@@ -40,6 +43,7 @@ interface Row {
   score: number | null;
   body: string | null;
   hidden: boolean | null;
+  photo_ids: string[];
 }
 
 export const BOOKING_SELECT = sql`
@@ -48,7 +52,7 @@ export const BOOKING_SELECT = sql`
          b.checkin_mode, b.checkin_opens_at, b.checkin_closes_at, b.attendance,
          b.checked_in_at, b.created_at, r.id as room_id, r.code as room_code,
          r.name as room_name, r.name_en as room_name_en, u.id as user_id,
-         u.name as user_name, u.username, v.score, v.body, v.hidden
+         u.name as user_name, u.username, v.score, v.body, v.hidden, ${reviewPhotoIds}
   from bookings b
   join booking_batches bb on bb.id = b.batch_id
   join rooms r on r.id = b.room_id
@@ -83,7 +87,14 @@ export function toBooking(r: Row): BookingOut {
       checkedInAt: iso(r.checked_in_at),
     },
     review:
-      r.score === null ? null : { score: r.score, body: r.body ?? '', hidden: r.hidden ?? false },
+      r.score === null
+        ? null
+        : {
+            score: r.score,
+            body: r.body ?? '',
+            hidden: r.hidden ?? false,
+            photos: r.photo_ids.map(photoUrls),
+          },
     applicant: { id: r.user_id, name: r.user_name, username: r.username },
     createdAt: r.created_at.toISOString(),
   };
@@ -131,12 +142,26 @@ async function paged(
   };
 }
 
+function roomNameContains(term: string): SQL {
+  const key = roomCodeKey(sql`${term}::text`);
+  return sql`(strpos(${roomCodeKey(sql`r.name`)}, ${key}) > 0
+           or strpos(${roomCodeKey(sql`r.name_en`)}, ${key}) > 0)`;
+}
+
 export async function myBookings(
   q: Queryable,
   userId: string,
   query: z.output<typeof MyBookingsQuery>,
-): Promise<Paged<BookingOut>> {
-  const where = [sql`b.user_id = ${userId}`];
+  filter: {
+    from?: string;
+    to?: string;
+    resource?: string;
+    resourceNameContains?: string;
+    id?: string;
+  } = {},
+): Promise<Paged<BookingOut> & { broaderName?: string }> {
+  const where = [sql`b.user_id = ${userId}`, ...dayRange(filter.from, filter.to)];
+  if (filter.id) where.push(sql`b.id = ${filter.id}`);
   if (query.when === 'upcoming') where.push(sql`b.ends_at > app_now()`);
   if (query.when === 'past') where.push(sql`b.ends_at <= app_now()`);
   if (query.status?.length) {
@@ -146,7 +171,21 @@ export async function myBookings(
     query.when === 'upcoming'
       ? sql`order by b.starts_at, b.id`
       : sql`order by b.starts_at desc, b.id desc`;
-  const { items, total, page, pageSize } = await paged(q, where, order, query);
+  const visible = sql`r.enabled or exists (
+    select 1 from bookings own where own.user_id = ${userId} and own.room_id = r.id)`;
+  const term = filter.resource;
+  if (filter.resourceNameContains) where.push(roomNameContains(filter.resourceNameContains));
+  const matching = term ? [...where, sql`b.room_id in (${matchingRoomIds(term, visible)})`] : where;
+  const { items, total, page, pageSize } = await paged(q, matching, order, query);
+  if (term && !total) {
+    // Offer a wider name search only when it finds the user's bookings under the same filters.
+    const alternative = await q.one<{ found: boolean }>(sql`
+      select not exists (select 1 from rooms r where (${visible})
+        and ${roomCodeKey(sql`r.code`)} = ${roomCodeKey(sql`${term}::text`)})
+      and exists (select 1 from bookings b join rooms r on r.id = b.room_id
+        where ${sql.join(where, sql` and `)} and ${roomNameContains(term)}) as found`);
+    if (alternative?.found) return { items, total, page, pageSize, broaderName: term };
+  }
   return { items, total, page, pageSize };
 }
 

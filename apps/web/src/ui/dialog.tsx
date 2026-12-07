@@ -1,6 +1,6 @@
 import { AlertDialog, Dialog } from 'radix-ui';
 import { X } from 'lucide-react';
-import { useState, type KeyboardEventHandler, type ReactNode } from 'react';
+import { useState, type KeyboardEventHandler, type ReactNode, type RefObject } from 'react';
 import { useI18n } from '../i18n/index.ts';
 import { Button, cn, type Variant } from './button.tsx';
 import { Field, Textarea } from './field.tsx';
@@ -19,6 +19,7 @@ export function Modal({
   footer,
   size = 'md',
   onKeyDown,
+  returnFocusRef,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -29,6 +30,7 @@ export function Modal({
   size?: 'sm' | 'md' | 'lg' | 'xl';
   /** Keys pressed anywhere in the dialog, e.g. to step through photos. */
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
+  returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
   const { t } = useI18n();
   const width = { sm: 'max-w-sm', md: 'max-w-lg', lg: 'max-w-2xl', xl: 'max-w-4xl' }[size];
@@ -39,6 +41,13 @@ export function Modal({
         <Dialog.Content
           className={cn(PANEL, width)}
           onKeyDown={onKeyDown}
+          onCloseAutoFocus={(event) => {
+            const opener = returnFocusRef?.current;
+            if (opener?.isConnected) {
+              event.preventDefault();
+              opener.focus({ preventScroll: true });
+            }
+          }}
           {...(description ? {} : { 'aria-describedby': undefined })}
         >
           <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">

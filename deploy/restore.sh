@@ -2,7 +2,7 @@
 # 校园资源预约系统 · 恢复与恢复演练
 #
 #   ./restore.sh --drill backups/YYYYMMDD-HHMMSS    演练：在本次新建的临时库核对每张表的行数，
-#                                                     核对封面和相册的大小图文件，然后删除临时库
+#                                                     核对封面、相册和已发表评价配图的大小图文件，然后删除临时库
 #   ./restore.sh backups/YYYYMMDD-HHMMSS            正式恢复：先在临时库核验，成功后才停服务、
 #                                                     替换数据库和照片（会要求确认，--yes 跳过确认）
 #   正式恢复可加 --invalidate-sessions，在启动前清除快照中的会话和未完成的登录请求。
@@ -98,12 +98,16 @@ compare_counts() {
 }
 
 compare_photos() {
-  # A snapshot without the gallery table (taken before room galleries existed) only has covers.
+  # Older snapshots may predate room galleries or review photos.
   dc exec -T db psql -U rooms -d "$1" -qtAX -v ON_ERROR_STOP=1 >"$work/photo-ids" <<'SQL'
 select photo_id from public.rooms where photo_id is not null;
 select to_regclass('public.room_photos') is not null as has_gallery \gset
 \if :has_gallery
 select file_id from public.room_photos;
+\endif
+select to_regclass('public.review_photos') is not null as has_review_photos \gset
+\if :has_review_photos
+select file_id from public.review_photos;
 \endif
 SQL
   awk '{print "uploads/photos/" $1 "-large.webp"; print "uploads/photos/" $1 "-thumb.webp"}' "$work/photo-ids" |

@@ -1,0 +1,1 @@
+CREATE INDEX "rooms_photo_id_index" ON "rooms" USING btree ("photo_id") WHERE "rooms"."photo_id" is not null;

@@ -1,14 +1,18 @@
 import { z } from 'zod';
+import {
+  AssistantInfoReply,
+  AssistantInfoTurn,
+  AssistantListRef,
+  MyBookingArgs,
+  RatingPreference,
+  RoomInfoArgs,
+} from './assistant-info.ts';
 import { NamedRef } from './auth.ts';
 import { Code } from './catalog.ts';
 import { Day, Id, LongText, Minute, RequiredText, Text } from './common.ts';
+import { RoomSummary } from './rooms.ts';
 
-/**
- * The booking assistant turns a request in plain words into a room search. A language
- * model reads the request and then the descriptions of the rooms that are free, to pick the
- * best fits; which rooms and times are free comes from the same rules as a booking
- * preview, and nothing is booked without the person's own confirmation.
- */
+/** Chat accepts resource questions, personal lookups and searches for bookable times. */
 const TurnText = LongText(1000).pipe(z.string().min(1));
 
 export const MAX_KEYWORDS = 5;
@@ -24,7 +28,7 @@ export const AssistantResourceTerm = RequiredText(120).nullable().optional();
  */
 export const AssistantSearchTurn = z.object({
   role: z.literal('search'),
-  query: z.object({
+  query: RatingPreference.extend({
     day: Day,
     attendees: z.number().int().min(1).max(100_000),
     earliest: Minute,
@@ -46,17 +50,39 @@ export const AssistantTurn = z.discriminatedUnion('role', [
   /** A question the assistant asked back. */
   z.object({ role: z.literal('assistant'), content: TurnText }),
   AssistantSearchTurn,
+  AssistantInfoTurn,
 ]);
 export type AssistantTurn = z.input<typeof AssistantTurn>;
 
-export const AssistantRequest = z.object({
-  message: LongText(1000).pipe(z.string().min(1)),
-  /** The earlier turns of this conversation (the last few are used). */
-  history: z.array(AssistantTurn).max(8).default([]),
-});
+export const ASSISTANT_HISTORY_LENGTH = 6;
+export const AssistantRequest = z
+  .object({
+    message: LongText(1000).pipe(z.string().min(1)),
+    /** A room choice from a previous card, with that card's other lookup conditions. */
+    roomInfo: RoomInfoArgs.optional(),
+    /** An explicit request to broaden the name match from a personal booking card. */
+    bookingInfo: MyBookingArgs.pick({
+      when: true,
+      from: true,
+      to: true,
+      status: true,
+      resourceNameContains: true,
+    })
+      .required({ resourceNameContains: true })
+      .optional(),
+    /** The earlier turns of this conversation (the last few are used). */
+    history: z.array(AssistantTurn).max(8).default([]),
+    /** At most the latest earlier list of each personal topic, in display order. */
+    earlierLists: z
+      .array(AssistantListRef)
+      .max(2)
+      .refine((lists) => lists.length < 2 || lists[0]?.topic !== lists[1]?.topic)
+      .optional(),
+  })
+  .refine((r) => !(r.roomInfo && r.bookingInfo), { message: 'Choose one lookup' });
 export type AssistantRequest = z.input<typeof AssistantRequest>;
 
-export const AssistantQuery = z.object({
+export const AssistantQuery = RatingPreference.extend({
   day: Day,
   attendees: z.number().int().min(1).max(100_000),
   /** Earliest start and latest end, minutes from midnight (campus time). */
@@ -82,6 +108,8 @@ export const AssistantOption = z.object({
     floor: z.string().nullable(),
     campus: NamedRef,
     building: NamedRef,
+    /** Older conversations were saved before ratings were included. */
+    rating: RoomSummary.shape.rating.optional(),
   }),
   day: Day,
   start: Minute,
@@ -93,9 +121,24 @@ export const AssistantOption = z.object({
 });
 export type AssistantOption = z.infer<typeof AssistantOption>;
 
+export const AssistantClarifyReply = z.object({
+  kind: z.literal('clarify'),
+  message: z.string().nullable(),
+  detail: z
+    .discriminatedUnion('reason', [
+      z.object({ reason: z.literal('reversedBookingDates'), from: Day, to: Day }),
+      z.object({ reason: z.literal('endOfBookings'), lastPage: z.number().int().positive() }),
+      z.object({ reason: z.literal('noMatchingBookings') }),
+      z.object({ reason: z.literal('endOfNotifications') }),
+      z.object({ reason: z.literal('itemOutOfRange'), count: z.number().int().min(0).max(6) }),
+    ])
+    .optional(),
+});
+export type AssistantClarifyReply = z.infer<typeof AssistantClarifyReply>;
+
 export const AssistantReply = z.discriminatedUnion('kind', [
-  /** The model asks for more details (its own words, plain text) or could not tell. */
-  z.object({ kind: z.literal('clarify'), message: z.string().nullable() }),
+  AssistantInfoReply,
+  AssistantClarifyReply,
   z.object({
     kind: z.literal('results'),
     query: AssistantQuery,

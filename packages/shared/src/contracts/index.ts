@@ -1,6 +1,7 @@
 export * from './common.ts';
 export * from './auth.ts';
 export * from './catalog.ts';
+export * from './photos.ts';
 export * from './rooms.ts';
 export * from './notifications.ts';
 export * from './bookings.ts';
@@ -12,4 +13,5 @@ export * from './users.ts';
 export * from './imports.ts';
 export * from './audit.ts';
 export * from './assistant.ts';
+export * from './assistant-info.ts';
 export * from './system.ts';

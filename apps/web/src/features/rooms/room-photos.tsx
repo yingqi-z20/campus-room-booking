@@ -1,10 +1,10 @@
 import type { RoomContact, RoomPhoto } from '@rooms/shared/contracts';
-import { ChevronLeft, ChevronRight, Mail, Maximize2, Phone } from 'lucide-react';
-import { useState, type Dispatch, type KeyboardEvent, type SetStateAction } from 'react';
+import { Mail, Maximize2, Phone } from 'lucide-react';
+import { useRef, useState } from 'react';
 import { useI18n } from '../../i18n/index.ts';
 import { Badge } from '../../ui/badge.tsx';
-import { Button, cn } from '../../ui/button.tsx';
-import { Modal } from '../../ui/dialog.tsx';
+import { cn } from '../../ui/button.tsx';
+import { PhotoViewer } from '../../ui/photo-viewer.tsx';
 
 /**
  * The cover and further photos of a room: one large, the others as thumbnails below. The
@@ -14,6 +14,7 @@ export function RoomPhotos({ photos, name }: { photos: readonly RoomPhoto[]; nam
   const { t } = useI18n();
   const [index, setIndex] = useState(0);
   const [open, setOpen] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
   const count = photos.length;
   const current = photos[Math.min(index, count - 1)];
   if (!current) return null;
@@ -24,6 +25,7 @@ export function RoomPhotos({ photos, name }: { photos: readonly RoomPhoto[]; nam
   return (
     <section aria-label={t('rooms.room.photos')} className="flex min-w-0 flex-col gap-2">
       <button
+        ref={opener}
         type="button"
         onClick={() => setOpen(true)}
         className="group relative aspect-[4/3] overflow-hidden rounded-xl border border-line bg-pale focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
@@ -60,6 +62,7 @@ export function RoomPhotos({ photos, name }: { photos: readonly RoomPhoto[]; nam
       <PhotoViewer
         open={open}
         onOpenChange={setOpen}
+        returnFocusRef={opener}
         photos={photos}
         index={index}
         onIndex={setIndex}
@@ -67,68 +70,6 @@ export function RoomPhotos({ photos, name }: { photos: readonly RoomPhoto[]; nam
         alt={alt}
       />
     </section>
-  );
-}
-
-function PhotoViewer({
-  open,
-  onOpenChange,
-  photos,
-  index,
-  onIndex,
-  title,
-  alt,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  photos: readonly RoomPhoto[];
-  index: number;
-  onIndex: Dispatch<SetStateAction<number>>;
-  title: string;
-  alt: (index: number) => string;
-}) {
-  const { t } = useI18n();
-  const count = photos.length;
-  const current = photos[index];
-  const step = (by: number) => onIndex((i) => (i + by + count) % count);
-  // Arrow keys step through the photos wherever focus is in the viewer.
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (count < 2) return;
-    if (e.key === 'ArrowLeft') step(-1);
-    else if (e.key === 'ArrowRight') step(1);
-  };
-  return (
-    <Modal
-      open={open}
-      onOpenChange={onOpenChange}
-      size="xl"
-      onKeyDown={onKeyDown}
-      title={title}
-      description={count > 1 ? t('rooms.room.photoOf', { index: index + 1, count }) : undefined}
-      footer={
-        count > 1 ? (
-          <>
-            <Button icon={<ChevronLeft className="size-4" aria-hidden />} onClick={() => step(-1)}>
-              {t('rooms.room.previous')}
-            </Button>
-            <Button onClick={() => step(1)}>
-              {t('rooms.room.next')}
-              <ChevronRight className="size-4" aria-hidden />
-            </Button>
-          </>
-        ) : undefined
-      }
-    >
-      <div className="flex justify-center">
-        {current ? (
-          <img
-            src={current.large}
-            alt={alt(index)}
-            className="max-h-[min(70dvh,720px)] w-auto max-w-full rounded-lg bg-pale object-contain"
-          />
-        ) : null}
-      </div>
-    </Modal>
   );
 }
 

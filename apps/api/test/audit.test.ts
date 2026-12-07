@@ -94,4 +94,37 @@ describe('activity log', () => {
       code: 'FORBIDDEN',
     });
   });
+
+  it.each([
+    '2026-12-07T09:00:00.123+16:00',
+    '2026-12-07T09:00:00.123+00:00',
+    '2026-12-07T09:00:00.1234Z',
+    '0000-01-01T00:00:00.000Z',
+  ])('rejects an unsupported cursor timestamp %s as a bad request', async (at) => {
+    const cursor = Buffer.from(JSON.stringify([at, uuidv7()])).toString('base64url');
+    const res = await w.school.client.get(`${API}/admin/audit?cursor=${cursor}`);
+    expect(res.statusCode).toBe(400);
+    expect(errorCode(res)).toBe('BAD_REQUEST');
+  });
+
+  it('keeps timestamp ties and older microseconds on the next page for both cursor formats', async () => {
+    const ids = [uuidv7(), uuidv7(), uuidv7()].sort().reverse();
+    await t.ctx.db.query(sql`
+      insert into audit_log (id, action, created_at)
+      select id, 'test.cursor', timestamptz '2026-12-07 09:00:00.123456+00'
+             - case when n = 3 then interval '1 microsecond' else interval '0' end
+      from unnest(${sql.param(ids)}::uuid[]) with ordinality as input(id, n)`);
+    const first = await page(w.school, 'action=test.cursor&limit=1');
+    expect(first.items.map((entry) => entry.id)).toEqual(ids.slice(0, 1));
+    expect(JSON.parse(Buffer.from(first.nextCursor!, 'base64url').toString())).toEqual([
+      '2026-12-07T09:00:00.123456Z',
+      ids[0],
+    ]);
+    const legacy = Buffer.from(JSON.stringify([first.items[0]!.at, ids[0]])).toString('base64url');
+    for (const cursor of [first.nextCursor, legacy]) {
+      const rest = await page(w.school, `action=test.cursor&limit=2&cursor=${cursor}`);
+      expect(rest.items.map((entry) => entry.id)).toEqual(ids.slice(1));
+      expect(rest.nextCursor).toBeNull();
+    }
+  });
 });

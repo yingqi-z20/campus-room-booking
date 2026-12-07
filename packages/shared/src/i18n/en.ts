@@ -66,6 +66,9 @@ export const en: Messages = {
     CHECKIN_TOKEN_INVALID: 'The QR code is invalid or belongs to another resource.',
     CHECKIN_NO_BOOKING: 'You have no booking for this resource with an open check-in window.',
     INVALID_IMAGE: 'Unrecognised image. Please upload JPEG, PNG or WebP.',
+    PHOTO_UPLOAD_TIMEOUT: 'The photo upload timed out. Please try again.',
+    REVIEW_PHOTO_UPLOAD_LIMIT:
+      'You have used all {max} review photo uploads for this 24-hour period. Please try again later.',
     GALLERY_FULL: 'A resource can have at most {max} photos besides its cover.',
   },
   reasons: {

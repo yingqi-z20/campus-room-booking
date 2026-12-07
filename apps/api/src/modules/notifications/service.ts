@@ -8,7 +8,7 @@ import {
 } from '@rooms/shared/contracts';
 import type { z } from 'zod';
 import { sql, type Queryable } from '../../db/client.ts';
-import { decodeCursor, encodeCursor } from '../../lib/cursor.ts';
+import { beforeCursor, cursorTimestamp, encodeCursor } from '../../lib/cursor.ts';
 import { AppError } from '../../lib/errors.ts';
 
 interface Row {
@@ -17,6 +17,7 @@ interface Row {
   payload: unknown;
   read_at: Date | null;
   created_at: Date;
+  cursor_at: string;
 }
 
 /** The user's notifications, newest first, with the unread count. */
@@ -24,17 +25,22 @@ export async function listNotifications(
   q: Queryable,
   userId: string,
   query: z.output<typeof NotificationQuery>,
+  personal?: { id?: string },
 ): Promise<NotificationList> {
-  const after = decodeCursor(query.cursor);
+  const source = sql`from notifications where user_id = ${userId}`;
+  const before = beforeCursor(query.cursor, sql`created_at`, sql`id`, source);
+  const scope = personal ? sql`and type <> 'approval_requested'` : sql``;
   const [rows, unread] = await Promise.all([
     q.query<Row>(sql`
-      select id, type, payload, read_at, created_at from notifications
-      where user_id = ${userId}
+      select id, type, payload, read_at, created_at,
+             ${cursorTimestamp(sql`created_at`)} as cursor_at
+      ${source} ${scope}
+        ${personal?.id ? sql`and id = ${personal.id}` : sql``}
         ${query.unread ? sql`and read_at is null` : sql``}
-        ${after ? sql`and (created_at, id) < (${after.at}, ${after.id})` : sql``}
+        ${before}
       order by created_at desc, id desc limit ${query.limit + 1}`),
     q.one<{ n: number }>(sql`
-      select count(*)::int as n from notifications where user_id = ${userId} and read_at is null`),
+      select count(*)::int as n from notifications where user_id = ${userId} ${scope} and read_at is null`),
   ]);
   const page = rows.slice(0, query.limit);
   const last = page.at(-1);
@@ -55,7 +61,7 @@ export async function listNotifications(
   });
   return {
     items,
-    nextCursor: rows.length > query.limit && last ? encodeCursor(last.created_at, last.id) : null,
+    nextCursor: rows.length > query.limit && last ? encodeCursor(last.cursor_at, last.id) : null,
     unread: unread?.n ?? 0,
   };
 }

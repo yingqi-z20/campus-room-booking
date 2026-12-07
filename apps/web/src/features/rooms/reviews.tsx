@@ -5,9 +5,8 @@ import { Badge } from '../../ui/badge.tsx';
 import { Button } from '../../ui/button.tsx';
 import { Card, EmptyState, ErrorState, Loading } from '../../ui/layout.tsx';
 import { Stars } from '../../ui/stars.tsx';
+import { ReviewPhotos } from '../../ui/review-photos.tsx';
 import { useRoomReviews } from './api.ts';
-
-const oneDecimal = (n: number) => Math.round(n * 10) / 10;
 
 /** A room's anonymous reviews: average, spread of scores and the latest comments. */
 export function RoomReviewsCard({ roomId }: { roomId: string }) {
@@ -28,7 +27,7 @@ export function RoomReviewsCard({ roomId }: { roomId: string }) {
         />
       );
     } else {
-      const average = oneDecimal(head.average);
+      const average = head.average;
       content = (
         <div className="grid gap-6 md:grid-cols-[13rem_minmax(0,1fr)]">
           <div>
@@ -90,6 +89,7 @@ export function RoomReviewsCard({ roomId }: { roomId: string }) {
                       {review.body}
                     </p>
                   ) : null}
+                  <ReviewPhotos photos={review.photos} />
                 </li>
               ))}
             </ul>

@@ -39,7 +39,7 @@ export type Query = Record<string, QueryValue>;
 export const adminKeys = {
   approvals: (q: Query) => [...bookingKeys.all, 'approvals', q] as const,
   bookings: (q: Query) => [...bookingKeys.all, 'admin', q] as const,
-  reviews: ['admin-reviews'] as const,
+  reviews: [...roomKeys.all, 'admin-reviews'] as const,
   stats: ['admin-stats'] as const,
   audit: ['admin-audit'] as const,
   catalogUsage: ['admin-catalog-usage'] as const,
@@ -107,8 +107,7 @@ export function useModerateReview() {
       api.post<AdminReview>(`/admin/reviews/${bookingId}/moderate`, body),
     meta: { quietErrors: true },
     onSuccess: () => {
-      // Public review lists and ratings change too.
-      void qc.invalidateQueries({ queryKey: adminKeys.reviews });
+      void qc.invalidateQueries({ queryKey: bookingKeys.all });
       void qc.invalidateQueries({ queryKey: roomKeys.all });
     },
   });

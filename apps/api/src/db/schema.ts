@@ -6,6 +6,7 @@
 import type { OutcomeReason, Slot, WeeklySlots } from '@rooms/shared';
 import { sql } from 'drizzle-orm';
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   check,
@@ -259,6 +260,12 @@ export const files = pgTable('files', {
   bytes: integer().notNull(),
   createdBy: userRef(),
   createdAt: createdAt(),
+  /** A staged review upload can be claimed only by this booking. Cleared on publication. */
+  pendingReviewBookingId: uuid().references((): AnyPgColumn => bookings.id, {
+    onDelete: 'set null',
+  }),
+  /** Starts the cleanup grace period again when a review attaches or removes a photo. */
+  reviewLinkChangedAt: tz(),
 });
 
 export const rooms = pgTable(
@@ -322,6 +329,9 @@ export const rooms = pgTable(
     index().on(t.departmentId),
     index().on(t.buildingId),
     index().on(t.campusId),
+    index()
+      .on(t.photoId)
+      .where(sql`${t.photoId} is not null`),
   ],
 );
 
@@ -626,6 +636,40 @@ export const reviews = pgTable(
     index().on(t.roomId, t.createdAt.desc().nullsFirst()),
     // Administrators' review lists, newest first.
     index('reviews_recent').on(t.createdAt.desc().nullsFirst(), t.bookingId.desc().nullsFirst()),
+  ],
+);
+
+export const reviewPhotos = pgTable(
+  'review_photos',
+  {
+    bookingId: uuid()
+      .notNull()
+      .references(() => reviews.bookingId, { onDelete: 'cascade' }),
+    fileId: uuid()
+      .notNull()
+      .unique()
+      .references(() => files.id),
+    position: smallint().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.bookingId, t.position] }),
+    check('review_photos_position', sql`${t.position} between 0 and 2`),
+  ],
+);
+
+/** Keep an editor's last accepted attempt across deletion and re-creation of the review. */
+export const reviewEditAttempts = pgTable(
+  'review_edit_attempts',
+  {
+    bookingId: uuid()
+      .notNull()
+      .references(() => bookings.id, { onDelete: 'cascade' }),
+    editorId: uuid().notNull(),
+    sequence: integer().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.bookingId, t.editorId] }),
+    check('review_edit_attempts_sequence', sql`${t.sequence} > 0`),
   ],
 );
 

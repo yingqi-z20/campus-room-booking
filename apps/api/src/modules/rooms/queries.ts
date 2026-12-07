@@ -11,16 +11,17 @@ import type {
 import type { SQL } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { RoomListQuery } from '@rooms/shared/contracts';
-import { addDays, covered } from '@rooms/shared';
+import { addDays, weekday } from '@rooms/shared';
 import type { NamedRef } from '@rooms/shared/contracts';
 import { sql, type Queryable } from '../../db/client.ts';
 import { AppError } from '../../lib/errors.ts';
 import { roomPredicate } from '../access/access.ts';
-import { visibleReview } from '../reviews/visible.ts';
+import { photoUrls } from '../files/photos.ts';
+import { roomRatingJoin, type PublicRatingRow } from '../reviews/visible.ts';
 import { loadScheduleBook } from '../schedule/book.ts';
-import { keyedRoomCodes, roomCodeKey } from './codes.ts';
+import { keyedRoomCodes, matchingRoomIds, roomCodeKey } from './codes.ts';
 
-export interface RoomRow {
+export interface RoomRow extends PublicRatingRow {
   id: string;
   code: string;
   name: string;
@@ -43,8 +44,6 @@ export interface RoomRow {
   building: NamedRef;
   department: NamedRef;
   tags: NamedRef[];
-  rating_avg: number | null;
-  rating_count: number;
   description: string;
   description_en: string | null;
   revision: number;
@@ -75,25 +74,18 @@ export async function loadRooms(
            coalesce((select json_agg(${ref('t')} order by t.sort, t.code)
                        from room_tags rt join tags t on t.id = rt.tag_id
                       where rt.room_id = r.id), '[]') as tags,
-           (select round(avg(v.score), 2) from reviews v
-             where v.room_id = r.id and ${visibleReview('v')}) as rating_avg,
-           (select count(*) from reviews v
-             where v.room_id = r.id and ${visibleReview('v')}) as rating_count,
+           rating.rating_avg, rating.rating_count,
            ${roomPredicate(viewerId, 'manage')} as can_manage,
            ${roomPredicate(viewerId, 'edit')} as can_edit
     from rooms r
     join campuses c on c.id = r.campus_id
     join buildings b on b.id = r.building_id
     join departments d on d.id = r.department_id
+    ${roomRatingJoin}
     where r.id = any(${sql.param([...ids])}::uuid[])`);
   return new Map(rows.map((r) => [r.id, r]));
 }
 
-export const photoUrls = (id: string): RoomPhoto => ({
-  id,
-  thumb: `api/v1/files/${id}/thumb.webp`,
-  large: `api/v1/files/${id}/large.webp`,
-});
 export const photoOf = (id: string | null): RoomPhoto | null => (id ? photoUrls(id) : null);
 
 /** Contacts listed per room, at most (a department may have many administrators). */
@@ -194,7 +186,59 @@ export function toDetail(r: RoomRow, extras: RoomExtras): RoomDetail {
 
 type ListQuery = z.output<typeof RoomListQuery>;
 
-/** Escapes LIKE wildcards in user input. */
+export const ROOM_LOCATIONS = sql`from rooms r join campuses c on c.id = r.campus_id
+  join buildings b on b.id = r.building_id`;
+export const CATALOG_ORDER = sql`c.sort, c.code, b.sort, b.code, r.code, r.id`;
+export const RATING_ORDER = sql`rating.rating_avg desc nulls last, rating.rating_count desc, ${CATALOG_ORDER}`;
+
+/** Selects just the page of IDs, with a stable catalog-order tie break in every sort. */
+async function directoryPage(
+  q: Queryable,
+  query: ListQuery,
+  filter: SQL,
+): Promise<{ pageIds: string[]; total: number }> {
+  const { sort, page, pageSize, sortLocale } = query;
+  const offset = (page - 1) * pageSize;
+  const name =
+    sortLocale === 'en'
+      ? sql`coalesce(nullif(r.name_en, ''), r.name) collate directory_name_en`
+      : sql`r.name collate directory_name_zh`;
+  const order = {
+    default: CATALOG_ORDER,
+    capacityAsc: sql`r.capacity asc, ${CATALOG_ORDER}`,
+    capacityDesc: sql`r.capacity desc, ${CATALOG_ORDER}`,
+    ratingDesc: RATING_ORDER,
+    codeAsc: sql`r.code collate directory_code asc, ${CATALOG_ORDER}`,
+    codeDesc: sql`r.code collate directory_code desc, ${CATALOG_ORDER}`,
+    nameAsc: sql`${name} asc, ${CATALOG_ORDER}`,
+    nameDesc: sql`${name} desc, ${CATALOG_ORDER}`,
+  }[sort];
+  const ratings = sort === 'ratingDesc' || query.minRating !== undefined ? roomRatingJoin : sql``;
+  const from = sql`${ROOM_LOCATIONS} ${ratings} where ${filter}`;
+  const rows = await q.query<{ id: string; total: number }>(sql`
+    select r.id, count(*) over () as total ${from}
+    order by ${order} limit ${pageSize} offset ${offset}`);
+  let total = rows[0]?.total ?? 0;
+  if (rows.length === 0 && offset > 0) {
+    const count = await q.one<{ total: number }>(sql`select count(*) as total ${from}`);
+    total = count?.total ?? 0;
+  }
+  return { pageIds: rows.map((r) => r.id), total };
+}
+
+/** A day exception replaces the latest assigned template, including a closed (empty) exception. */
+function openThroughout(day: string, start: number, end: number): SQL {
+  const slots = sql`coalesce(
+    (select e.slots from room_day_exceptions e where e.room_id = r.id and e.day = ${day}),
+    (select t.weekly -> ${weekday(day) - 1}::int
+       from room_template_assignments a join time_templates t on t.id = a.template_id
+       where a.room_id = r.id and a.effective_from <= ${day}
+       order by a.effective_from desc limit 1))`;
+  // Union adjacent slots to cover spans whose endpoints need not be slot boundaries.
+  return sql`(select range_agg(int4range(s.start, s.end)) @> int4range(${start}, ${end})
+    from jsonb_to_recordset(${slots}) as s(start int, "end" int))`;
+}
+
 /**
  * SQL predicate: the room aliased `r` has every one of `tagIds`. One pass over room_tags
  * rather than a count per room, which also gives PostgreSQL a sound row estimate.
@@ -206,6 +250,7 @@ export function hasAllTags(tagIds: readonly string[]): SQL {
     group by rt.room_id having count(*) = ${ids.length})`;
 }
 
+/** Escapes LIKE wildcards in user input. */
 const likePattern = (s: string) => `%${s.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 
 export function matchBookableRoomCodes(
@@ -227,13 +272,15 @@ export async function listRooms(
   viewerId: string,
   query: ListQuery,
 ): Promise<{ items: RoomSummary[]; total: number; page: number; pageSize: number }> {
-  const where = [
+  const scope =
     query.scope === 'bookable'
       ? sql`r.enabled`
-      : roomPredicate(viewerId, query.scope === 'managed' ? 'manage' : 'edit'),
-  ];
+      : roomPredicate(viewerId, query.scope === 'managed' ? 'manage' : 'edit');
+  const where = [scope];
   if (query.enabled !== undefined) where.push(sql`r.enabled = ${query.enabled}`);
-  if (query.q) {
+  if (query.matchResource) {
+    where.push(sql`r.id in (${matchingRoomIds(query.matchResource, scope)})`);
+  } else if (query.q) {
     where.push(
       sql`(r.code || ' ' || r.name || ' ' || coalesce(r.name_en, '')) ilike ${likePattern(query.q)}`,
     );
@@ -247,53 +294,28 @@ export async function listRooms(
   if (query.buildingId) where.push(sql`r.building_id = ${query.buildingId}`);
   if (query.departmentId) where.push(sql`r.department_id = ${query.departmentId}`);
   if (query.minCapacity !== undefined) where.push(sql`r.capacity >= ${query.minCapacity}`);
+  if (query.minRating !== undefined) where.push(sql`rating.rating_avg >= ${query.minRating}`);
   if (query.tagIds?.length) where.push(hasAllTags(query.tagIds));
   const span =
     query.day !== undefined && query.start !== undefined && query.end !== undefined
       ? { day: query.day, start: query.start, end: query.end }
       : null;
   if (span) {
+    where.push(openThroughout(span.day, span.start, span.end));
     where.push(sql`not exists (select 1 from bookings x
       where x.room_id = r.id and x.day = ${span.day} and x.status = 'approved'
         and x.start_min < ${span.end} and x.end_min > ${span.start})`);
   }
   const filter = sql.join(where, sql` and `);
-  const from = sql`from rooms r join campuses c on c.id = r.campus_id
-    join buildings b on b.id = r.building_id where ${filter}`;
-  const order = sql`order by c.sort, c.code, b.sort, b.code, r.code, r.id`;
-  const offset = (query.page - 1) * query.pageSize;
-
-  let pageIds: string[];
-  let total: number;
+  const { pageIds, total } = await directoryPage(q, query, filter);
   const competing = new Map<string, number>();
-  if (!span) {
-    const rows = await q.query<{ id: string; total: number }>(sql`
-      select r.id, count(*) over () as total ${from} ${order}
-      limit ${query.pageSize} offset ${offset}`);
-    pageIds = rows.map((r) => r.id);
-    total = rows[0]?.total ?? 0;
-    if (rows.length === 0 && offset > 0) {
-      const count = await q.one<{ total: number }>(sql`select count(*) as total ${from}`);
-      total = count?.total ?? 0;
-    }
-  } else {
-    // Opening hours live in templates and exceptions: resolve them in memory. A room counts
-    // when it is open throughout the span; the span need not match its slots (people look for
-    // "free 14:00-16:00", then book whole slots on the room's page).
-    const candidates = await q.query<{ id: string }>(sql`select r.id ${from} ${order} limit 20000`);
-    const ids = candidates.map((r) => r.id);
-    const book = await loadScheduleBook(q, ids, span.day, span.day);
-    const open = ids.filter((id) => covered(book.day(id, span.day).slots, span.start, span.end));
-    total = open.length;
-    pageIds = open.slice(offset, offset + query.pageSize);
-    if (pageIds.length > 0) {
-      const counts = await q.query<{ room_id: string; n: number }>(sql`
-        select room_id, count(*) as n from bookings
-        where room_id = any(${sql.param(pageIds)}::uuid[]) and day = ${span.day}
-          and status = 'pending' and start_min < ${span.end} and end_min > ${span.start}
-        group by room_id`);
-      for (const c of counts) competing.set(c.room_id, c.n);
-    }
+  if (span && pageIds.length > 0) {
+    const counts = await q.query<{ room_id: string; n: number }>(sql`
+      select room_id, count(*) as n from bookings
+      where room_id = any(${sql.param(pageIds)}::uuid[]) and day = ${span.day}
+        and status = 'pending' and start_min < ${span.end} and end_min > ${span.start}
+      group by room_id`);
+    for (const c of counts) competing.set(c.room_id, c.n);
   }
   const rooms = await loadRooms(q, pageIds, viewerId);
   const items = pageIds.flatMap((id) => {
