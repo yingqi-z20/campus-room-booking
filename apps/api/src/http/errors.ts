@@ -5,6 +5,7 @@ import {
   isResponseSerializationError,
 } from 'fastify-type-provider-zod';
 import { AppError } from '../lib/errors.ts';
+import { closeUnreadUpload } from './request.ts';
 
 function send(
   reply: FastifyReply,
@@ -24,6 +25,9 @@ function statusCode(err: unknown): number | undefined {
 
 export function registerErrorHandling(app: FastifyInstance): void {
   app.setErrorHandler((err: FastifyError | AppError | Error, req, reply) => {
+    // onRequest checks can reject an upload before the multipart parser marks the request.
+    if (req.mediaType === 'multipart/form-data' && reply.getHeader('connection') !== 'close')
+      closeUnreadUpload(req, reply);
     if (err instanceof AppError) {
       if (err.status >= 500) req.log.warn({ code: err.code, cause: err.cause }, 'request failed');
       return send(reply, req, err.status, err.code, {

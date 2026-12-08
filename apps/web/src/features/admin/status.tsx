@@ -25,7 +25,14 @@ const STATUS_TONE: Record<MailStatus, Tone> = {
   failed: 'danger',
   skipped: 'neutral',
 };
-const KNOWN_JOBS = ['heartbeat', 'mail', 'expire-pending', 'no-shows', 'cleanup'] as const;
+const KNOWN_JOBS = [
+  'heartbeat',
+  'mail',
+  'expire-pending',
+  'no-shows',
+  'cleanup',
+  'sweep-attachments',
+] as const;
 type KnownJob = (typeof KNOWN_JOBS)[number];
 const isKnownJob = (name: string): name is KnownJob =>
   (KNOWN_JOBS as readonly string[]).includes(name);

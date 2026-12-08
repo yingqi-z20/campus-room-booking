@@ -1,5 +1,6 @@
 import type { ErrorCode } from '@rooms/shared';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { closeUnreadUpload } from '../../http/request.ts';
 import { AppError } from '../../lib/errors.ts';
 
 const MAX_BUFFERED_UPLOADS = 4;
@@ -51,13 +52,8 @@ export async function uploadedFile(
   try {
     return await Promise.race([readParts(req, options.accept), deadline.promise]);
   } catch (error) {
-    if (!req.raw.readableEnded && !req.raw.destroyed) {
-      // Stop parsing before releasing the reader's reservation. Flush the error before closing.
-      req.raw.unpipe();
-      req.raw.pause();
-      reply.header('connection', 'close');
-      reply.raw.once('finish', () => req.raw.destroy());
-    }
+    // Stop the parser before releasing the reader's reservation.
+    closeUnreadUpload(req, reply);
     throw error;
   } finally {
     clearTimeout(timer);

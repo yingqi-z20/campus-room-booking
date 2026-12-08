@@ -6,8 +6,11 @@ import type {
   StagedAttachment,
 } from '@rooms/shared/contracts';
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { access, mkdir, readdir, utimes, writeFile } from 'node:fs/promises';
+import { request, type IncomingMessage } from 'node:http';
 import { dirname, join } from 'node:path';
+import { json } from 'node:stream/consumers';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { sql, Tx } from '../src/db/client.ts';
 import { contentDisposition } from '../src/http/download.ts';
@@ -19,12 +22,18 @@ import {
 import {
   attachmentName,
   attachmentPath,
+  removeAttachment,
   storeAttachment,
 } from '../src/modules/files/attachments.ts';
-import { cleanup, deleteUnclaimedAttachments } from '../src/modules/system/cleanup.ts';
+import {
+  cleanup,
+  deleteUnclaimedAttachments,
+  sweepAttachmentFiles,
+} from '../src/modules/system/cleanup.ts';
 import {
   API,
   TEST_BASE,
+  TEST_ORIGIN,
   errorCode,
   lockWaiters,
   multipart,
@@ -164,6 +173,31 @@ describe('booking attachments', () => {
     expect((await download(applicant, without!)).statusCode).toBe(404);
   });
 
+  it('reports a storage failure separately from a missing attachment', async () => {
+    const applicant = await signIn(t);
+    const file = await staged(applicant);
+    const batch = await book(applicant.client, [session(await w.room())], {
+      attachmentId: file.id,
+    });
+    const url = `${API}/bookings/${batch.bookingIds[0]}/attachment`;
+    const uploads = t.ctx.config.uploads;
+    const dir = uploads.dir;
+    try {
+      // A regular file in place of the upload directory makes the volume unusable.
+      uploads.dir = attachmentPath(dir, file.id);
+      const failed = await applicant.client.get(url);
+      expect(failed.statusCode).toBe(500);
+      expect(errorCode(failed)).toBe('INTERNAL');
+    } finally {
+      uploads.dir = dir;
+    }
+
+    await removeAttachment(dir, file.id);
+    const missing = await applicant.client.get(url);
+    expect(missing.statusCode).toBe(404);
+    expect(errorCode(missing)).toBe('NOT_FOUND');
+  });
+
   it('accepts a binary file part with no filename', async () => {
     const user = await signIn(t);
     const data = randomBytes(32);
@@ -258,6 +292,19 @@ describe('booking attachments', () => {
     });
   });
 
+  it('closes an upload rejected by the CSRF check before multipart parsing', async () => {
+    const form = multipart('text/plain', Buffer.from('agenda'));
+    const res = await w.school.client.post(`${API}/bookings/attachments`, form.payload, {
+      ...form.headers,
+      'x-csrf-token': 'stale-token',
+      connection: 'keep-alive',
+    });
+    expect(res.statusCode).toBe(403);
+    expect(errorCode(res)).toBe('CSRF_FAILED');
+    expect(res.headers.connection).toBe('close');
+    expect(res.raw.req.destroyed).toBe(true);
+  });
+
   it('refuses empty, oversized and non-multipart uploads, and enforces a daily allowance', async () => {
     const user = await signIn(t);
     const empty = await stage(user, '');
@@ -266,19 +313,44 @@ describe('booking attachments', () => {
     const big = await stage(user, randomBytes(20_000));
     expect(big.statusCode).toBe(413);
     expect(errorCode(big)).toBe('PAYLOAD_TOO_LARGE');
-    const json = await user.client.post(`${API}/bookings/attachments`, { file: 'x' });
-    expect(errorCode(json)).toBe('UNSUPPORTED_MEDIA_TYPE');
+    const nonMultipart = await user.client.post(`${API}/bookings/attachments`, { file: 'x' });
+    expect(errorCode(nonMultipart)).toBe('UNSUPPORTED_MEDIA_TYPE');
 
     await t.ctx.db.query(sql`
       insert into rate_limits (key, window_start, count)
       values (${`booking-attachment:${user.userId}`}, app_now(), ${BOOKING_ATTACHMENT_UPLOADS_PER_DAY})`);
-    // An exhausted quota rejects even an oversized file before the multipart reader sees it.
-    const limited = await stage(user, randomBytes(20_000));
-    expect(limited.statusCode).toBe(429);
-    expect(limited.json<{ error: { code: string; params: unknown } }>().error).toMatchObject({
-      code: 'ATTACHMENT_UPLOAD_LIMIT',
-      params: { max: BOOKING_ATTACHMENT_UPLOADS_PER_DAY },
+    // Send just the headers of an oversized upload. The error and socket close must arrive
+    // while the client is still holding the entire body.
+    const origin = await t.app.listen({ host: '127.0.0.1', port: 0 });
+    const upload = request(new URL(`${API}/bookings/attachments`, origin), {
+      method: 'POST',
+      signal: AbortSignal.timeout(5000),
+      headers: {
+        origin: TEST_ORIGIN,
+        cookie: [...user.client.jar].map(([k, v]) => `${k}=${v}`).join('; '),
+        'x-csrf-token': user.client.csrfToken!,
+        'content-type': 'multipart/form-data; boundary=test',
+        'content-length': 20_000,
+        connection: 'keep-alive',
+      },
     });
+    try {
+      const response = once(upload, 'response');
+      upload.flushHeaders();
+      const [limited] = (await response) as [IncomingMessage];
+      const closed = once(limited.socket, 'close');
+      expect(limited.statusCode).toBe(429);
+      expect(limited.headers.connection).toBe('close');
+      expect(await json(limited)).toMatchObject({
+        error: {
+          code: 'ATTACHMENT_UPLOAD_LIMIT',
+          params: { max: BOOKING_ATTACHMENT_UPLOADS_PER_DAY },
+        },
+      });
+      await closed;
+    } finally {
+      upload.destroy();
+    }
     const files = await t.ctx.db.query(sql`select id from files where created_by = ${user.userId}`);
     expect(files).toEqual([]);
   });
@@ -397,13 +469,16 @@ describe('booking attachments', () => {
 
     const dir = join(t.ctx.config.uploads.dir, 'attachments');
     await mkdir(dir, { recursive: true });
-    const stray = uuidv7();
-    await writeFile(join(dir, stray), 'x');
+    // Enough unregistered files to exercise both a full batch and its remainder.
+    const strays = Array.from({ length: 260 }, () => uuidv7());
     await writeFile(join(dir, `${uuidv7()}.x1.tmp`), 'x');
     await writeFile(join(dir, 'notes.txt'), 'not ours');
     const old = new Date(Date.now() - 2 * 86_400_000);
     const temporary = (await readdir(dir)).filter((name) => name.endsWith('.tmp'));
-    for (const name of [stray, claimed.id, 'notes.txt', ...temporary]) {
+    for (const name of strays) {
+      await writeFile(join(dir, name), 'x');
+    }
+    for (const name of [...strays, claimed.id, 'notes.txt', ...temporary]) {
       await utimes(join(dir, name), old, old);
     }
 
@@ -413,7 +488,10 @@ describe('booking attachments', () => {
       return cleanup(t.ctx);
     });
     expect(first.attachments).toBeGreaterThanOrEqual(1);
-    expect(first.strayAttachments).toBe(2);
+    expect(await onDisk(strays[0]!)).toBe(true); // Hourly cleanup only handles staged files.
+    expect(await sweepAttachmentFiles(t.ctx)).toEqual({
+      strayAttachments: strays.length + temporary.length,
+    });
     const left = async (id: string) =>
       Boolean(await db.one<{ id: string }>(sql`select id from files where id = ${id}`));
     expect(await left(unclaimed.id)).toBe(false);
@@ -423,7 +501,7 @@ describe('booking attachments', () => {
     expect(await onDisk(claimed.id)).toBe(true);
     expect(await left(recent.id)).toBe(true);
     expect(await onDisk(recent.id)).toBe(true);
-    expect(await onDisk(stray)).toBe(false);
+    expect(await onDisk(strays[0]!)).toBe(false);
     await expect(access(join(dir, 'notes.txt'))).resolves.toBeUndefined();
 
     await cleanup(t.ctx);

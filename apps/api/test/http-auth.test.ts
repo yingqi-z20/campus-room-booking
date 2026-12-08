@@ -8,6 +8,7 @@ import {
   TEST_ORIGIN,
   createTestApp,
   errorCode,
+  multipart,
   seedLocalUser,
   type TestApp,
 } from './support/app.ts';
@@ -456,10 +457,15 @@ describe('deployment switches', () => {
       await c.get(`${API}/auth/session`);
       await c.get(`${API}/auth/session`);
       // Three requests per minute allowed: the fourth is refused.
-      const limited = await c.get(`${API}/auth/session`);
+      const form = multipart('text/plain', Buffer.from('agenda'));
+      const limited = await c.post(`${API}/bookings/attachments`, form.payload, {
+        ...form.headers,
+        connection: 'keep-alive',
+      });
       expect(limited.statusCode).toBe(429);
       expect(errorCode(limited)).toBe('RATE_LIMITED');
       expect(limited.headers['retry-after']).toBeTruthy();
+      expect(limited.headers.connection).toBe('close');
     } finally {
       await other.close();
     }

@@ -94,13 +94,15 @@ export const systemStatus = defineMessages(
         'expire-pending': '处理过期申请',
         'no-shows': '爽约判定',
         cleanup: '清理过期数据',
+        'sweep-attachments': '核对预约附件',
       },
       about: {
         heartbeat: '表明后台进程仍在运行',
         mail: '把通知汇总成邮件发出',
         'expire-pending': '到开始时间仍未审批的申请自动失效，并通知申请人',
         'no-shows': '签到窗口结束后记录爽约并按规则限制预约',
-        cleanup: '删除过期的登录状态、不再使用的照片和 90 天前的邮件记录',
+        cleanup: '删除过期的登录状态、不再使用的照片、未认领的附件和 90 天前的邮件记录',
+        'sweep-attachments': '删除超过一天的附件临时文件和没有数据库记录的附件文件',
       },
       everyText: {
         heartbeat: '每 30 秒',
@@ -108,6 +110,7 @@ export const systemStatus = defineMessages(
         'expire-pending': '每分钟',
         'no-shows': '每分钟',
         cleanup: '每小时',
+        'sweep-attachments': '每天',
       },
     },
   },
@@ -206,6 +209,7 @@ export const systemStatus = defineMessages(
         'expire-pending': 'Expire requests',
         'no-shows': 'No-shows',
         cleanup: 'Clean up',
+        'sweep-attachments': 'Reconcile booking attachments',
       },
       about: {
         heartbeat: 'Shows that the worker is running',
@@ -214,7 +218,9 @@ export const systemStatus = defineMessages(
           'Requests still undecided when their session starts expire; applicants are told',
         'no-shows':
           'Records no-shows after the check-in window and restricts booking by the policy',
-        cleanup: 'Deletes expired sign-in state, unused photos and mail records older than 90 days',
+        cleanup:
+          'Deletes expired sign-in state, unused photos, unclaimed attachments and mail records older than 90 days',
+        'sweep-attachments': 'Removes temporary and unregistered attachment files older than a day',
       },
       everyText: {
         heartbeat: 'Every 30 seconds',
@@ -222,6 +228,7 @@ export const systemStatus = defineMessages(
         'expire-pending': 'Every minute',
         'no-shows': 'Every minute',
         cleanup: 'Every hour',
+        'sweep-attachments': 'Every day',
       },
     },
   },

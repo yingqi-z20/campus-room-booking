@@ -409,7 +409,6 @@ describe('cleanup', () => {
       photos: 1,
       attachments: 0,
       strayFiles: 3,
-      strayAttachments: 0,
     });
     const exists = (name: string) =>
       access(join(dir, name)).then(

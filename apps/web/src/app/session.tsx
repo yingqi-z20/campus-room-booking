@@ -7,7 +7,7 @@ import {
 } from '@tanstack/react-query';
 import { createContext, use, useEffect, useRef, type ReactNode } from 'react';
 import { applyLocale } from '../i18n/index.ts';
-import { api, configureApi, setApiSession } from '../lib/api.ts';
+import { api, configureApi, isApiError, SESSION_PATH, setApiSession } from '../lib/api.ts';
 import { BASE_PATH } from '../lib/base.ts';
 import { claimTabState, resetTabState, tabStateOwner } from '../lib/tab-state.ts';
 import { BootError, Splash } from './boot.tsx';
@@ -47,8 +47,19 @@ export function clearSignedOutSession(qc: QueryClient, userId: string): void {
   qc.setQueryData<SessionResponse>(sessionKey, { ...session, user: null, csrfToken: null });
 }
 
-async function fetchSession({ signal }: QueryFunctionContext): Promise<SessionResponse> {
-  const session = await api.get<SessionResponse>('/auth/session', undefined, signal);
+async function fetchSession({ client, signal }: QueryFunctionContext): Promise<SessionResponse> {
+  let session: SessionResponse;
+  try {
+    session = await api.get<SessionResponse>(SESSION_PATH, undefined, signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    if (!isApiError(error, 'UNAUTHENTICATED')) throw error;
+    setApiSession(null, null);
+    // A gateway may return 401 instead of the API's anonymous session. Keep the login methods.
+    const cached = client.getQueryData<SessionResponse>(sessionKey);
+    if (!cached) throw error;
+    return { ...cached, user: null, csrfToken: null };
+  }
   signal.throwIfAborted();
   return acceptSession(session);
 }
@@ -67,7 +78,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     queryFn: fetchSession,
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: 'always',
-    retry: 2,
+    retry: (count, error) => count < 2 && !isApiError(error, 'UNAUTHENTICATED'),
   });
 
   useEffect(() => {

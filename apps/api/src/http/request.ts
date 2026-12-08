@@ -1,5 +1,5 @@
 import type { Locale } from '@rooms/shared';
-import type { FastifyRequest } from 'fastify';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import { AppError } from '../lib/errors.ts';
 
 export interface SessionInfo {
@@ -46,4 +46,13 @@ export function requireAuth(req: FastifyRequest): Auth {
 export function actorOf(req: FastifyRequest): Actor {
   const auth = requireAuth(req);
   return { userId: auth.user.id, ip: req.ip, requestId: req.id, locale: req.locale };
+}
+
+/** Stop reading a rejected upload, then close the connection once the error has been sent. */
+export function closeUnreadUpload(req: FastifyRequest, reply: FastifyReply): void {
+  if (req.raw.readableEnded || req.raw.destroyed) return;
+  req.raw.unpipe();
+  req.raw.pause();
+  reply.header('connection', 'close');
+  reply.raw.once('finish', () => req.raw.destroy());
 }

@@ -109,8 +109,10 @@ export function makeFormat(locale: Locale, tz: string) {
     /** "820 B", "12.5 KB", "3 MB" (binary multiples, as file managers show them). */
     fileSize: (bytes: number) => {
       if (bytes < 1024) return `${number.format(bytes)} B`;
-      if (bytes < 1024 * 1024) return `${size.format(bytes / 1024)} KB`;
-      return `${size.format(bytes / (1024 * 1024))} MB`;
+      const kb = bytes / 1024;
+      const roundedKb = Math.round(kb * 10) / 10;
+      if (roundedKb < 1024) return `${size.format(roundedKb)} KB`;
+      return `${size.format(kb / 1024)} MB`;
     },
     /** Message parameters with instants rendered as campus wall time. */
     params: (params: Params | undefined): Params | undefined => {

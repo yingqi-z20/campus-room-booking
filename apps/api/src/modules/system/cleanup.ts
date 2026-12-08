@@ -1,4 +1,5 @@
-import { readdir, rm, stat } from 'node:fs/promises';
+import type { Dir } from 'node:fs';
+import { opendir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SQL } from 'drizzle-orm';
 import type { AppContext } from '../../context.ts';
@@ -8,6 +9,7 @@ import { removeImage } from '../files/images.ts';
 
 /** Files younger than this are left alone (an upload may be between disk and database). */
 const FILE_GRACE_MS = 24 * 3_600_000;
+const SWEEP_BATCH_SIZE = 256;
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const PHOTO_NAME = new RegExp(`^(${UUID})-(?:large|thumb)\\.webp$`);
 const ATTACHMENT_NAME = new RegExp(`^(${UUID})$`);
@@ -18,27 +20,18 @@ async function deleted(q: Queryable, statement: SQL): Promise<number> {
   return row?.n ?? 0;
 }
 
-/**
- * Files in an upload directory that no `files` row knows about (a crash between writing
- * and committing, or a row removed below) and stale temporary files.
- */
-async function sweepFiles(q: Queryable, folder: string, pattern: RegExp): Promise<number> {
-  let names: string[];
-  try {
-    names = await readdir(folder);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 0;
-    throw err;
-  }
-  const cutoff = Date.now() - FILE_GRACE_MS;
-  const old: { name: string; id: string | null }[] = [];
-  for (const name of names) {
-    const id = pattern.exec(name)?.[1] ?? null;
-    if (!id && !name.endsWith('.tmp')) continue; // not ours
-    const info = await stat(join(folder, name)).catch(() => null);
-    if (info?.isFile() && info.mtimeMs < cutoff) old.push({ name, id });
-  }
-  const ids = [...new Set(old.flatMap((f) => (f.id ? [f.id] : [])))];
+interface SweepFile {
+  name: string;
+  id: string | null;
+}
+
+async function removeStrayBatch(
+  q: Queryable,
+  folder: string,
+  batch: SweepFile[],
+  cutoff: number,
+): Promise<number> {
+  const ids = [...new Set(batch.flatMap((f) => (f.id ? [f.id] : [])))];
   const known = new Set(
     ids.length === 0
       ? []
@@ -49,12 +42,49 @@ async function sweepFiles(q: Queryable, folder: string, pattern: RegExp): Promis
         ).map((r) => r.id),
   );
   let removed = 0;
-  for (const f of old) {
+  for (const f of batch) {
     if (f.id && known.has(f.id)) continue;
-    await rm(join(folder, f.name), { force: true });
+    const path = join(folder, f.name);
+    const info = await stat(path).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    });
+    if (!info?.isFile() || info.mtimeMs >= cutoff) continue;
+    await rm(path, { force: true });
     removed++;
   }
   return removed;
+}
+
+/** Look up file IDs in batches. Only unregistered and temporary files need an age check. */
+async function sweepFiles(q: Queryable, folder: string, pattern: RegExp): Promise<number> {
+  let entries: Dir;
+  try {
+    entries = await opendir(folder);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    throw err;
+  }
+  const cutoff = Date.now() - FILE_GRACE_MS;
+  const batch: SweepFile[] = [];
+  let removed = 0;
+  for await (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const id = pattern.exec(entry.name)?.[1] ?? null;
+    if (!id && !entry.name.endsWith('.tmp')) continue;
+    batch.push({ name: entry.name, id });
+    if (batch.length === SWEEP_BATCH_SIZE) {
+      removed += await removeStrayBatch(q, folder, batch, cutoff);
+      batch.length = 0;
+    }
+  }
+  return removed + (await removeStrayBatch(q, folder, batch, cutoff));
+}
+
+/** Reconcile the attachment volume with all file records, including historical bookings. */
+export async function sweepAttachmentFiles(ctx: AppContext): Promise<{ strayAttachments: number }> {
+  const folder = join(ctx.config.uploads.dir, ATTACHMENT_DIR);
+  return { strayAttachments: await sweepFiles(ctx.db, folder, ATTACHMENT_NAME) };
 }
 
 /** Locks expired staged attachments and returns only the rows this transaction removes. */
@@ -114,7 +144,6 @@ export async function cleanup(ctx: AppContext): Promise<Record<string, number>> 
   for (const f of unclaimed) await removeAttachment(ctx.config.uploads.dir, f.id);
   const dir = ctx.config.uploads.dir;
   const strayFiles = await sweepFiles(db, join(dir, 'photos'), PHOTO_NAME);
-  const strayAttachments = await sweepFiles(db, join(dir, ATTACHMENT_DIR), ATTACHMENT_NAME);
   return {
     authRequests,
     sessions,
@@ -123,6 +152,5 @@ export async function cleanup(ctx: AppContext): Promise<Record<string, number>> 
     photos: orphans.length,
     attachments: unclaimed.length,
     strayFiles,
-    strayAttachments,
   };
 }

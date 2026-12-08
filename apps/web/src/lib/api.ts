@@ -1,6 +1,8 @@
 import type { ErrorBody } from '@rooms/shared';
 import { apiUrl, type QueryValue } from './base.ts';
 
+export const SESSION_PATH = '/auth/session';
+
 type Issue = NonNullable<ErrorBody['error']['issues']>[number];
 const fallbackCodes: Partial<Record<number, string>> = {
   0: 'NETWORK',
@@ -104,6 +106,8 @@ async function request(
     error = null;
   }
   const failure = new ApiError(res.status, error);
+  // The session read is itself the recovery request. Let its caller handle a gateway error.
+  if (method === 'GET' && url === apiUrl(SESSION_PATH, options.query)) throw failure;
   // A stale page (new session, rotated token): fetch a fresh token once and retry.
   if (failure.code === 'CSRF_FAILED' && !retried && refreshSession) {
     await refreshSession();

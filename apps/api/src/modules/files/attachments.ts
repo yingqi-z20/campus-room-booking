@@ -1,5 +1,5 @@
-import { createReadStream, type ReadStream } from 'node:fs';
-import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { constants, type ReadStream } from 'node:fs';
+import { mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomToken } from '../../lib/ids.ts';
 
@@ -58,11 +58,21 @@ export async function openAttachment(
   id: string,
 ): Promise<{ stream: ReadStream; size: number } | null> {
   const path = attachmentPath(dir, id);
+  // A nonblocking open lets the regular-file check reject a FIFO at this path.
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK).catch(
+    (err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    },
+  );
+  if (!file) return null;
   try {
-    const s = await stat(path);
-    if (!s.isFile()) return null;
-    return { stream: createReadStream(path), size: s.size };
-  } catch {
-    return null;
+    const info = await file.stat();
+    if (info.isFile()) return { stream: file.createReadStream(), size: info.size };
+  } catch (err) {
+    await file.close();
+    throw err;
   }
+  await file.close();
+  return null;
 }

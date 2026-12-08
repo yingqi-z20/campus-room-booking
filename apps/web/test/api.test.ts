@@ -39,6 +39,18 @@ describe('api', () => {
     ).rejects.toThrow('Unexpected attachment content type');
   });
 
+  it('refreshes the session on a gateway 401 only for requests to other endpoints', async () => {
+    const onSignedOut = vi.fn();
+    configureApi({ refreshSession: vi.fn(), onSignedOut });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () => new Response('Expired', { status: 401 }),
+    );
+    await expect(api.get('/auth/session')).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+    expect(onSignedOut).not.toHaveBeenCalled();
+    await expect(api.get('/bookings/mine')).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+    expect(onSignedOut).toHaveBeenCalledOnce();
+  });
+
   it.each(['another-user', null])(
     'stops a write when refresh changes its owner to %s',
     async (nextUser) => {

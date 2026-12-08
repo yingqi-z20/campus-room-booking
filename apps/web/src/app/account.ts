@@ -62,6 +62,8 @@ export function useUpdateMe() {
       qc.setQueryData<SessionResponse>(sessionKey, (s) =>
         s?.user?.id === user.id ? { ...s, user } : s,
       );
+      // Replace any read that predates the save, using the account the cookie now belongs to.
+      void qc.invalidateQueries({ queryKey: sessionKey });
     },
   });
 }

@@ -60,6 +60,35 @@ for (const { username, role, pages, rooms } of ROLES) {
   });
 }
 
+test('shows a renamed department in the administrator’s profile without reloading', async ({
+  page,
+  signIn,
+  db,
+}) => {
+  await signIn('demo.admin');
+  const department = await db.one<{ id: string }>(
+    `insert into departments (id, code, name) values (uuidv7(), $1, '测试院系') returning id`,
+    [randomUUID()],
+  );
+  try {
+    await db.rows(`update users set department_id = $1 where username = 'demo.admin'`, [
+      department.id,
+    ]);
+    await page.goto('admin/catalog');
+    await page.getByRole('tab', { name: '院系' }).click();
+    await page.getByRole('button', { name: '编辑「测试院系」' }).click();
+    const dialog = page.getByRole('dialog', { name: '编辑院系' });
+    await dialog.getByRole('textbox', { name: /^名称/ }).fill('更名后的院系');
+    await dialog.getByRole('button', { name: '保存' }).click();
+    await expect(dialog).toBeHidden();
+    await page.getByRole('button', { name: /^当前账号/ }).click();
+    await page.getByRole('menuitem', { name: '个人设置' }).click();
+    await expect(page.getByText('更名后的院系', { exact: true })).toBeVisible();
+  } finally {
+    await db.rows('delete from departments where id = $1', [department.id]);
+  }
+});
+
 test('keeps two filters changed in quick succession', async ({ page, signIn }) => {
   await signIn('demo.admin');
   await page.goto('admin/bookings');

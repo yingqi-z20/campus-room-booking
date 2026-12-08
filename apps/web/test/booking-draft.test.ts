@@ -69,6 +69,9 @@ describe('file sizes', () => {
     const zh = makeFormat('zh-CN', 'Asia/Shanghai');
     expect(zh.fileSize(820)).toBe('820 B');
     expect(zh.fileSize(12_800)).toBe('12.5 KB');
+    expect(zh.fileSize(1_048_524)).toBe('1,023.9 KB');
+    expect(zh.fileSize(1_048_525)).toBe('1 MB');
+    expect(zh.fileSize(1_048_576)).toBe('1 MB');
     expect(zh.fileSize(10 * 1024 * 1024)).toBe('10 MB');
     expect(makeFormat('en', 'Asia/Shanghai').fileSize(1_572_864)).toBe('1.5 MB');
   });

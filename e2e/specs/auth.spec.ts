@@ -1,5 +1,30 @@
+import type { Page } from '@playwright/test';
 import { hashPassword } from '../../apps/api/src/lib/password.ts';
 import { expect, expectNoOverflow, test } from '../support/test.ts';
+
+const sessionUrl = '**/api/v1/auth/session';
+
+/** Hold the response of a focus refresh after the server has read the current session. */
+async function holdSessionRefresh(page: Page) {
+  const captured = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    sessionUrl,
+    async (route) => {
+      const prior = await route.fetch();
+      captured.resolve();
+      await release.promise;
+      await route.fulfill({ response: prior });
+    },
+    { times: 1 },
+  );
+  const [request] = await Promise.all([
+    page.waitForRequest(sessionUrl),
+    page.evaluate(() => window.dispatchEvent(new Event('visibilitychange'))),
+  ]);
+  await captured.promise;
+  return { request, release: release.resolve };
+}
 
 test.describe('sign-in', () => {
   test('signs in through university SSO and comes back to the page asked for', async ({
@@ -55,45 +80,55 @@ test.describe('sign-in', () => {
        values (uuidv7(), $1, '本地测试用户', 'local', $2) on conflict (username) do nothing`,
       [username, await hashPassword(password)],
     );
-    const release = Promise.withResolvers<void>();
+    await page.goto('login');
+    await page.getByRole('button', { name: '应急管理员登录' }).click();
+    await page.locator('input[name="username"]').fill(username);
+    await page.locator('input[name="password"]').fill(password);
+    const refresh = await holdSessionRefresh(page);
     try {
-      await page.goto('login');
-      await page.getByRole('button', { name: '应急管理员登录' }).click();
-      await page.locator('input[name="username"]').fill(username);
-      await page.locator('input[name="password"]').fill(password);
-
-      const sessionUrl = '**/api/v1/auth/session';
-      const captured = Promise.withResolvers<void>();
-      await page.route(
-        sessionUrl,
-        async (route) => {
-          const anonymous = await route.fetch();
-          captured.resolve();
-          await release.promise;
-          await route.fulfill({ response: anonymous });
-        },
-        { times: 1 },
-      );
-      const [refresh] = await Promise.all([
-        page.waitForRequest(sessionUrl),
-        page.evaluate(() => window.dispatchEvent(new Event('visibilitychange'))),
-      ]);
-      await captured.promise;
       await page.getByRole('button', { name: '登录', exact: true }).click();
       const account = page.getByRole('button', { name: '当前账号：本地测试用户' });
       await expect(account).toBeVisible();
-      release.resolve();
-      expect(await refresh.response()).toBeNull();
+      refresh.release();
+      expect(await refresh.request.response()).toBeNull();
       await expect(account).toBeVisible();
     } finally {
-      release.resolve();
+      refresh.release();
     }
   });
 
-  test('switches the language and remembers it', async ({ page, signIn }) => {
+  test('shows sign-in when a gateway rejects a cached session refresh', async ({
+    page,
+    signIn,
+  }) => {
+    await signIn('demo.student1');
+    await page.route(
+      sessionUrl,
+      (route) => route.fulfill({ status: 401, contentType: 'text/plain', body: 'Expired' }),
+      { times: 1 },
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+    await expect(page.getByRole('button', { name: '使用统一身份认证登录' })).toBeVisible();
+    await expect(page).toHaveURL(/\/rooms\/login/);
+  });
+
+  test('switches the language and remembers it across a pending session refresh', async ({
+    page,
+    signIn,
+  }) => {
     await signIn('demo.student2');
-    await page.getByRole('button', { name: '语言' }).click();
-    await page.getByRole('menuitem', { name: 'English' }).click();
+    const refresh = await holdSessionRefresh(page);
+    try {
+      await page.getByRole('button', { name: '语言' }).click();
+      await Promise.all([
+        page.waitForResponse(sessionUrl),
+        page.getByRole('menuitem', { name: 'English' }).click(),
+      ]);
+      refresh.release();
+      expect(await refresh.request.response()).toBeNull();
+    } finally {
+      refresh.release();
+    }
     await expect(page.getByRole('heading', { level: 1, name: 'Resource directory' })).toBeVisible();
     await expect(page).toHaveTitle('Resource directory · Campus Resource Booking');
     await expect(page.getByLabel('Location', { exact: true })).toBeVisible();
