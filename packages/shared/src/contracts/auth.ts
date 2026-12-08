@@ -57,6 +57,8 @@ export const SessionResponse = z.object({
     nowMinute: Minute,
     assistant: z.boolean(),
     mail: z.boolean(),
+    /** The largest file an upload may carry (UPLOAD_MAX_MB). */
+    uploadMaxBytes: z.number().int(),
   }),
 });
 export type SessionResponse = z.infer<typeof SessionResponse>;

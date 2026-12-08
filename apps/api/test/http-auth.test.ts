@@ -401,6 +401,7 @@ describe('operations endpoints', () => {
       ['/admin/rooms/{id}/photo', 'put', 'photo'],
       ['/admin/rooms/{id}/gallery', 'post', 'photo'],
       ['/bookings/{id}/review/photos', 'post', 'photo'],
+      ['/bookings/attachments', 'post', 'file'],
     ] as const) {
       const binary = { type: 'string', format: 'binary' };
       const image = { contentType: 'image/jpeg, image/png, image/webp' };
@@ -432,6 +433,7 @@ describe('operations endpoints', () => {
       ['/admin/stats.csv', 'text/csv'],
       ['/admin/rooms/{id}/qr.svg', 'image/svg+xml'],
       ['/files/{id}/{variant}', 'image/webp'],
+      ['/bookings/{id}/attachment', 'application/octet-stream'],
     ] as const) {
       expect(doc.paths[API + path]).toMatchObject({
         get: { responses: { 200: { content: { [type]: { schema: { type: 'string' } } } } } },

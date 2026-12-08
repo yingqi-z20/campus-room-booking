@@ -1,4 +1,5 @@
 import {
+  BOOKING_ATTACHMENT_FIELD,
   MAX_ROOM_LOOKUP_CODES,
   RoomCodeSpelling,
   type BatchResult,
@@ -6,12 +7,15 @@ import {
   type PreviewRequest,
   type PreviewResponse,
   type RoomCodeMatches,
+  type StagedAttachment,
   type SubmitRequest,
 } from '@rooms/shared/contracts';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api.ts';
+import { errorMessage } from '../../lib/errors.ts';
 import { notificationKeys } from '../notifications/api.ts';
 import { roomKeys } from '../rooms/api.ts';
+import { draftSnapshot, setDraftAttachment, updateDraft } from './cart.ts';
 
 export const bookingKeys = {
   all: ['bookings'] as const,
@@ -36,6 +40,31 @@ export function useSubmitBooking() {
       void qc.invalidateQueries({ queryKey: notificationKeys.all });
     },
   });
+}
+
+/** Uploads the form's attachment as soon as it is picked; submitting claims it by ID. */
+export function useStageAttachment() {
+  const stage = useMutation({
+    mutationFn: ({ file, signal }: { file: File; signal: AbortSignal }) => {
+      const form = new FormData();
+      form.append(BOOKING_ATTACHMENT_FIELD, file);
+      return api.post<StagedAttachment>('/bookings/attachments', form, undefined, signal);
+    },
+    meta: { quietErrors: true },
+  });
+  return async (file: File) => {
+    if (draftSnapshot().pendingUpload) return;
+    const upload = new AbortController();
+    updateDraft({ pendingUpload: upload, attachmentNeedsChoice: true, attachmentError: null });
+    try {
+      const attachment = await stage.mutateAsync({ file, signal: upload.signal });
+      if (!upload.signal.aborted) setDraftAttachment(attachment);
+    } catch (err) {
+      if (!upload.signal.aborted) {
+        updateDraft({ pendingUpload: null, attachmentError: errorMessage(err) });
+      }
+    }
+  };
 }
 
 /** Keyed by the spelling in the CSV. An ambiguous spelling maps to null. */

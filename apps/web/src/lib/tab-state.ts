@@ -8,6 +8,7 @@ const PREFIX = 'rooms.';
 const OWNER_KEY = 'rooms.owner';
 const listeners = new Set<() => void>();
 let resetCount = 0;
+let memoryOwner: string | null = null;
 
 export const tabStateVersion = (): number => resetCount;
 export const assistantStorageKey = (userId: string): string => `rooms.assistant.v2.${userId}`;
@@ -22,13 +23,14 @@ export function onTabStateReset(listener: () => void): () => void {
 
 export function resetTabState(): void {
   resetCount++;
+  memoryOwner = null;
   try {
     for (let i = sessionStorage.length - 1; i >= 0; i--) {
       const key = sessionStorage.key(i);
       if (key?.startsWith(PREFIX)) sessionStorage.removeItem(key);
     }
   } catch {
-    // Storage unavailable: nothing was kept in it.
+    // Clear the in-memory copies even when storage is unavailable.
   }
   for (const listener of listeners) listener();
 }
@@ -36,21 +38,30 @@ export function resetTabState(): void {
 /** Called with each session: keeps the tab's work for the same person, drops another's. */
 export function claimTabState(userId: string | null): void {
   if (userId === null) return; // signed out by expiry: kept until someone signs in
+  let storedOwner: string | null = null;
   try {
-    const owner = sessionStorage.getItem(OWNER_KEY);
+    storedOwner = sessionStorage.getItem(OWNER_KEY);
     const previousChat = sessionStorage.getItem('rooms.assistant.v1');
     if (previousChat !== null) {
       // An unowned legacy chat may be a reply that arrived after its author's sign-out.
       const key = assistantStorageKey(userId);
       sessionStorage.removeItem('rooms.assistant.v1');
-      if (owner === userId && sessionStorage.getItem(key) === null)
+      if (storedOwner === userId && sessionStorage.getItem(key) === null)
         sessionStorage.setItem(key, previousChat);
     }
-    if (owner !== userId) {
-      if (owner !== null) resetTabState();
-      sessionStorage.setItem(OWNER_KEY, userId);
-    }
   } catch {
-    // Storage unavailable: nothing was kept in it.
+    // The in-memory owner still identifies a change when storage is unavailable.
+  }
+  if (
+    (memoryOwner !== null && memoryOwner !== userId) ||
+    (storedOwner !== null && storedOwner !== userId)
+  ) {
+    resetTabState();
+  }
+  memoryOwner = userId;
+  try {
+    sessionStorage.setItem(OWNER_KEY, userId);
+  } catch {
+    // Keep the owner for the lifetime of this page.
   }
 }

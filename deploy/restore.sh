@@ -121,6 +121,26 @@ SQL
   echo "照片引用核对通过：$(wc -l <"$work/expected" | tr -d ' ') 个文件"
 }
 
+compare_attachments() {
+  # Older snapshots predate booking attachments.
+  dc exec -T db psql -U rooms -d "$1" -qtAX -v ON_ERROR_STOP=1 >"$work/attachment-ids" <<'SQL'
+select exists (select 1 from information_schema.columns where table_schema = 'public'
+  and table_name = 'booking_batches' and column_name = 'attachment_id') as has_attachments \gset
+\if :has_attachments
+select attachment_id from public.booking_batches where attachment_id is not null;
+\endif
+SQL
+  awk '{print "uploads/attachments/" $1}' "$work/attachment-ids" |
+    LC_ALL=C sort -u >"$work/expected-attachments"
+  LC_ALL=C comm -23 "$work/expected-attachments" "$work/archived" >"$work/missing-attachments"
+  if [ -s "$work/missing-attachments" ]; then
+    echo "归档缺少数据库引用的预约附件：" >&2
+    cat "$work/missing-attachments" >&2
+    return 1
+  fi
+  echo "预约附件核对通过：$(wc -l <"$work/expected-attachments" | tr -d ' ') 个文件"
+}
+
 restore_into() {
   dc exec -T db pg_restore -U rooms -d "$1" --no-owner --exit-on-error <"$backup/db.dump"
 }
@@ -165,6 +185,7 @@ restore_into "$drill_db"
 echo "临时库恢复用时 $(($(date +%s) - started)) 秒"
 compare_counts "$drill_db"
 compare_photos "$drill_db"
+compare_attachments "$drill_db"
 drop_drill_db
 drill_db=
 if $drill; then

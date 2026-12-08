@@ -6,7 +6,7 @@
 
 `rooms:2026.12.05-1` 之后的改动。升级时运行迁移 `0001_directory_collations`，在数据库中创建资源名称和编号使用的 ICU 排序规则。升级前请确认 PostgreSQL 18 支持 ICU，并在业务库执行 `SHOW server_encoding`，确认结果为 `UTF8`。其他编码的存量库需先迁移到 UTF-8。[数据库要求](docs/config.md#数据库)
 
-本次升级还包含 `0002_review_photos`（评价配图）、`0003_room_cover_photo_index`（封面引用索引）和 `0004_review_edit_attempts`（评价编辑的提交序号）。Compose 会先运行 `migrate` 应用待执行的迁移，再启动 API 和 worker。
+本次升级还包含 `0002_review_photos`（评价配图）、`0003_room_cover_photo_index`（封面引用索引）、`0004_review_edit_attempts`（评价编辑的提交序号）和 `0005_booking_attachments`（预约附件）。Compose 会先运行 `migrate` 应用待执行的迁移，再启动 API 和 worker。
 
 使用 OIDC 并自定义了 `SSO_SCOPES` 的站点，升级前请核对该值包含 `openid`。
 
@@ -36,6 +36,7 @@
 
 ### 新增
 
+- **预约附件**：提交预约时可以附一个任意格式的文件（活动方案、审批单等），补充用途以外的信息，同一批的所有场次共用，提交后不能更改。大小上限沿用 `UPLOAD_MAX_MB`，每个账号 24 小时内最多上传 24 个附件。申请人和这些场次所在资源的管理者在“我的预约”“审批”“预约记录”中看到附件并可下载，其他人看不到。附件原样保存在上传目录的 `attachments/` 下，一律作为下载文件返回，不会在本站页面中打开；选好后没有提交的附件一天后自动清理。接口为 `POST /api/v1/bookings/attachments`（上传）、提交时的 `attachmentId` 字段和 `GET /api/v1/bookings/:id/attachment`（下载）。[预约附件](docs/architecture.md#附件)
 - **使用统计**：页面改为统计看板。在原有的汇总和各资源数据之外，新增使用率与申请场次的趋势（35 天以内按日，更长按周）、按星期和钟点的时段分布、申请结果、使用者院系，以及院系与地点的对比，点院系名称即只看该院系。资源明细可以按使用率、申请数、已批准数、爽约、审批用时或评分排序，排序写在地址里。三级管理员仍各自只看到自己管理的资源。看板通过 `GET /api/v1/admin/stats/overview` 取概览，通过 `GET /api/v1/admin/stats/rooms` 取分页明细。原有 `GET /api/v1/admin/stats` 增加可选参数 `sort`、`order`。容量抽查覆盖两个看板接口。[管理员手册](docs/admin.md#使用统计) · [容量抽查](docs/capacity.md#如何比较结果)
 
 ### 文档修订

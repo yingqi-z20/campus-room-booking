@@ -23,6 +23,7 @@ import {
 } from '../../lib/hooks.ts';
 import { isId } from '../../lib/ids.ts';
 import { useCampusNow } from '../../lib/now.ts';
+import { AttachmentLink } from '../../ui/attachment-link.tsx';
 import { AttendanceBadge, StatusBadge } from '../../ui/badge.tsx';
 import { Button, buttonClass, cn } from '../../ui/button.tsx';
 import { ConfirmDialog } from '../../ui/dialog.tsx';
@@ -408,6 +409,7 @@ function RecordRow({
           <p className="mt-0.5 break-words text-muted">
             {b.purpose} · {t('common.units.people', { count: b.attendees })}
           </p>
+          {b.attachment ? <AttachmentLink attachment={b.attachment} /> : null}
           {outcome ? <p className="mt-0.5 text-xs break-words text-muted">{outcome}</p> : null}
         </div>
         <p className="min-w-0 break-words text-ink sm:col-start-2 xl:col-start-auto">

@@ -9,7 +9,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { applyLocale } from '../i18n/index.ts';
 import { api } from '../lib/api.ts';
 import { resetTabState } from '../lib/tab-state.ts';
-import { acceptSession, sessionKey } from './session.tsx';
+import { acceptSession, announceSessionChange, sessionKey, useUser } from './session.tsx';
 
 export function useSignIn() {
   const qc = useQueryClient();
@@ -18,17 +18,20 @@ export function useSignIn() {
     meta: { quietErrors: true },
     onSuccess: (session) => {
       qc.setQueryData(sessionKey, acceptSession(session));
+      announceSessionChange({ type: 'sign-in' });
     },
   });
 }
 
 export function useSignOut() {
   const qc = useQueryClient();
+  const user = useUser();
   return useMutation({
     mutationFn: () => api.post<{ ok: true; redirect: string | null }>('/auth/logout'),
     onSettled: async (res) => {
       // The booking list and the assistant conversation stay with the person, not the computer.
       resetTabState();
+      if (res && user) announceSessionChange({ type: 'sign-out', userId: user.id });
       if (res?.redirect) {
         window.location.assign(res.redirect);
         return;

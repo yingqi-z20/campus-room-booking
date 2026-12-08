@@ -1,12 +1,20 @@
 import type { SessionResponse, SessionUser } from '@rooms/shared/contracts';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type QueryFunctionContext } from '@tanstack/react-query';
 import { createContext, use, useEffect, useRef, type ReactNode } from 'react';
 import { applyLocale } from '../i18n/index.ts';
 import { api, configureApi, setCsrfToken } from '../lib/api.ts';
-import { claimTabState } from '../lib/tab-state.ts';
+import { BASE_PATH } from '../lib/base.ts';
+import { claimTabState, resetTabState } from '../lib/tab-state.ts';
 import { BootError, Splash } from './boot.tsx';
 
 export const sessionKey = ['session'] as const;
+
+type SessionChange = { type: 'sign-in' } | { type: 'sign-out'; userId: string };
+let sessionChannel: BroadcastChannel | undefined;
+
+export function announceSessionChange(change: SessionChange): void {
+  sessionChannel?.postMessage(change);
+}
 
 let clockSkewMs = 0;
 let campusTz = 'Asia/Shanghai';
@@ -24,8 +32,10 @@ export function acceptSession(session: SessionResponse): SessionResponse {
   return session;
 }
 
-async function fetchSession(): Promise<SessionResponse> {
-  return acceptSession(await api.get<SessionResponse>('/auth/session'));
+async function fetchSession({ signal }: QueryFunctionContext): Promise<SessionResponse> {
+  const session = await api.get<SessionResponse>('/auth/session', undefined, signal);
+  signal.throwIfAborted();
+  return acceptSession(session);
 }
 
 const SessionContext = createContext<SessionResponse | null>(null);
@@ -40,9 +50,31 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     queryKey: sessionKey,
     queryFn: fetchSession,
     staleTime: 5 * 60_000,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: 'always',
     retry: 2,
   });
+
+  useEffect(() => {
+    let channel: BroadcastChannel;
+    try {
+      channel = new BroadcastChannel(`rooms.session:${BASE_PATH}`);
+    } catch {
+      // Suspended tabs and browsers without a channel recheck the cookie on focus.
+      return;
+    }
+    sessionChannel = channel;
+    channel.onmessage = async ({ data }: MessageEvent<SessionChange>) => {
+      const session = qc.getQueryData<SessionResponse>(sessionKey);
+      if (data.type === 'sign-out' && data.userId === session?.user?.id) resetTabState();
+      // The first session request in a new tab may still be reading the previous cookie.
+      await qc.cancelQueries({ queryKey: sessionKey });
+      await qc.invalidateQueries({ queryKey: sessionKey });
+    };
+    return () => {
+      channel.close();
+      sessionChannel = undefined;
+    };
+  }, [qc]);
 
   useEffect(() => {
     configureApi({
@@ -61,6 +93,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const previous = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     if (userId === undefined) return;
+    // SSO returns in a fresh document. Wake other tabs as soon as it loads the session.
+    if (previous.current === undefined && userId !== null)
+      announceSessionChange({ type: 'sign-in' });
     if (previous.current !== undefined && previous.current !== userId) {
       qc.removeQueries({ predicate: (q) => q.queryKey[0] !== sessionKey[0] });
     }

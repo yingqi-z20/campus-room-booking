@@ -110,8 +110,12 @@ async function send<T>(
 export const api = {
   get: <T>(path: string, query?: Record<string, QueryValue>, signal?: AbortSignal) =>
     send<T>('GET', path, { query, signal }, false),
-  post: <T>(path: string, body?: unknown, query?: Record<string, QueryValue>) =>
-    send<T>('POST', path, { body, query }, false),
+  post: <T>(
+    path: string,
+    body?: unknown,
+    query?: Record<string, QueryValue>,
+    signal?: AbortSignal,
+  ) => send<T>('POST', path, { body, query, signal }, false),
   put: <T>(path: string, body?: unknown) => send<T>('PUT', path, { body }, false),
   patch: <T>(path: string, body?: unknown) => send<T>('PATCH', path, { body }, false),
   del: <T>(path: string) => send<T>('DELETE', path, {}, false),

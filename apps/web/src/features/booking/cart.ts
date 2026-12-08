@@ -7,6 +7,7 @@ import {
   type Candidate,
   type Span,
 } from '@rooms/shared';
+import { StagedAttachment } from '@rooms/shared/contracts';
 import { useSyncExternalStore } from 'react';
 import { onTabStateReset } from '../../lib/tab-state.ts';
 
@@ -83,10 +84,9 @@ function load(): CartState {
 let state: CartState = load();
 const listeners = new Set<() => void>();
 
-onTabStateReset(() => {
-  state = EMPTY;
+function notify() {
   for (const listener of listeners) listener();
-});
+}
 
 function commit(rows: readonly CartRow[], rooms: Readonly<Record<string, CartRoom>>) {
   const used = new Set(rows.map((r) => r.roomId));
@@ -99,7 +99,7 @@ function commit(rows: readonly CartRow[], rooms: Readonly<Record<string, CartRoo
   } catch {
     // Storage full or unavailable: the list still works until the page is closed.
   }
-  for (const listener of listeners) listener();
+  notify();
 }
 
 const indexRooms = (rooms: readonly CartRoom[]) =>
@@ -183,7 +183,18 @@ export const cartSnapshot = (): CartState => state;
 export interface CartDraft {
   attendees: string;
   purpose: string;
+  /** Already uploaded; the submission claims it by ID. */
+  attachment: StagedAttachment | null;
+  /** A file selection must finish or be explicitly dismissed before submission, even after reload. */
+  attachmentNeedsChoice: boolean;
 }
+
+const EMPTY_DRAFT: CartDraft = {
+  attendees: '',
+  purpose: '',
+  attachment: null,
+  attachmentNeedsChoice: false,
+};
 
 const DRAFT_KEY = 'rooms.cart.form.v1';
 
@@ -192,16 +203,19 @@ export function loadDraft(): CartDraft {
     const parsed = JSON.parse(
       sessionStorage.getItem(DRAFT_KEY) ?? 'null',
     ) as Partial<CartDraft> | null;
+    const attachment = StagedAttachment.safeParse(parsed?.attachment);
     return {
       attendees: typeof parsed?.attendees === 'string' ? parsed.attendees : '',
       purpose: typeof parsed?.purpose === 'string' ? parsed.purpose : '',
+      attachment: attachment.success ? attachment.data : null,
+      attachmentNeedsChoice: parsed?.attachmentNeedsChoice === true,
     };
   } catch {
-    return { attendees: '', purpose: '' };
+    return EMPTY_DRAFT;
   }
 }
 
-export function saveDraft(draft: CartDraft | null): void {
+function persistDraft(draft: CartDraft | null): void {
   try {
     if (draft) sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
     else sessionStorage.removeItem(DRAFT_KEY);
@@ -209,3 +223,42 @@ export function saveDraft(draft: CartDraft | null): void {
     // Not kept across reloads; nothing else depends on it.
   }
 }
+
+/** The upload belongs to the tab's draft and can finish while the user visits another page. */
+interface DraftState extends CartDraft {
+  pendingUpload: AbortController | null;
+  attachmentError: string | null;
+}
+
+let draft: DraftState = { ...loadDraft(), pendingUpload: null, attachmentError: null };
+
+export const draftSnapshot = (): DraftState => draft;
+export const useCartDraft = (): DraftState => useSyncExternalStore(subscribe, draftSnapshot);
+
+export function updateDraft(patch: Partial<DraftState>): void {
+  draft = { ...draft, ...patch };
+  const { attendees, purpose, attachment, attachmentNeedsChoice } = draft;
+  persistDraft({ attendees, purpose, attachment, attachmentNeedsChoice });
+  notify();
+}
+
+export function setDraftAttachment(attachment: StagedAttachment | null): void {
+  updateDraft({
+    attachment,
+    attachmentNeedsChoice: false,
+    pendingUpload: null,
+    attachmentError: null,
+  });
+}
+
+export function clearDraft(): void {
+  draft.pendingUpload?.abort();
+  draft = { ...EMPTY_DRAFT, pendingUpload: null, attachmentError: null };
+  persistDraft(null);
+  notify();
+}
+
+onTabStateReset(() => {
+  state = EMPTY;
+  clearDraft();
+});

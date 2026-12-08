@@ -251,22 +251,39 @@ export const rateLimits = pgTable('rate_limits', {
 // ---------------------------------------------------------------------------
 // Rooms
 
-export const files = pgTable('files', {
-  id: id(),
-  kind: text().notNull(),
-  sha256: text().notNull(),
-  width: integer().notNull(),
-  height: integer().notNull(),
-  bytes: integer().notNull(),
-  createdBy: userRef(),
-  createdAt: createdAt(),
-  /** A staged review upload can be claimed only by this booking. Cleared on publication. */
-  pendingReviewBookingId: uuid().references((): AnyPgColumn => bookings.id, {
-    onDelete: 'set null',
-  }),
-  /** Starts the cleanup grace period again when a review attaches or removes a photo. */
-  reviewLinkChangedAt: tz(),
-});
+/**
+ * Uploaded files. Photos (`room_photo`, `review_photo`) are re-encoded images with a size;
+ * a `booking_attachment` is stored as uploaded and keeps the uploader's file name.
+ */
+export const files = pgTable(
+  'files',
+  {
+    id: id(),
+    kind: text().notNull(),
+    sha256: text().notNull(),
+    width: integer(),
+    height: integer(),
+    bytes: integer().notNull(),
+    /** The sanitised original file name of a booking attachment. */
+    name: text(),
+    createdBy: userRef(),
+    createdAt: createdAt(),
+    /** A staged review upload can be claimed only by this booking. Cleared on publication. */
+    pendingReviewBookingId: uuid().references((): AnyPgColumn => bookings.id, {
+      onDelete: 'set null',
+    }),
+    /** Starts the cleanup grace period again when a review attaches or removes a photo. */
+    reviewLinkChangedAt: tz(),
+  },
+  (t) => [
+    check(
+      'files_shape',
+      sql`case when ${t.kind} = 'booking_attachment'
+        then ${t.name} is not null and ${t.width} is null and ${t.height} is null
+        else ${t.name} is null and ${t.width} is not null and ${t.height} is not null end`,
+    ),
+  ],
+);
 
 export const rooms = pgTable(
   'rooms',
@@ -461,6 +478,10 @@ export const bookingBatches = pgTable(
     requestHash: text().notNull(),
     purpose: text().notNull(),
     attendees: integer().notNull(),
+    /** A staged `booking_attachment` file claimed by this submission. */
+    attachmentId: uuid()
+      .unique()
+      .references(() => files.id),
     result: jsonb().$type<BatchResult>().notNull(),
     createdAt: createdAt(),
   },

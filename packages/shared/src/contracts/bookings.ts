@@ -82,11 +82,35 @@ export const PreviewResponse = z.object({
 });
 export type PreviewResponse = z.infer<typeof PreviewResponse>;
 
+/** One file of any type may accompany a submission. It is staged first, then claimed by ID. */
+export const BOOKING_ATTACHMENT_FIELD = 'file';
+export const AttachmentUploadBody = z
+  .object({ [BOOKING_ATTACHMENT_FIELD]: z.file().describe('Booking attachment (any type)') })
+  .catchall(z.string());
+
+/** A staged upload that a submission can claim within a day. */
+export const StagedAttachment = z.object({
+  id: Id,
+  name: z.string(),
+  bytes: z.number().int(),
+});
+export type StagedAttachment = z.infer<typeof StagedAttachment>;
+
+/** `url` is relative to the application base and always downloads the file. */
+export const BookingAttachment = z.object({
+  name: z.string(),
+  bytes: z.number().int(),
+  url: z.string(),
+});
+export type BookingAttachment = z.infer<typeof BookingAttachment>;
+
 export const SubmitRequest = z.object({
   /** Client-generated per submission; retries with the same key replay the first result. */
   idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,100}$/),
   purpose: RequiredText(200),
   attendees: Attendees,
+  /** A staged attachment of this user (see StagedAttachment), shared by every session. */
+  attachmentId: Id.optional(),
   /** Submit the bookable rows and skip the blocked ones. */
   onlyAvailable: z.boolean().default(false),
   rows: z
@@ -134,6 +158,8 @@ export const BookingOut = z.object({
   status: BookingStatus,
   attendees: z.number().int(),
   purpose: z.string(),
+  /** Shared by every booking of the submission. */
+  attachment: BookingAttachment.nullable(),
   outcome: z.object({
     reason: z.enum(OUTCOME_REASONS).nullable(),
     note: z.string().nullable(),

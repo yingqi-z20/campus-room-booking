@@ -13,6 +13,7 @@ import {
   useViewSelection,
 } from '../../lib/hooks.ts';
 import { isId } from '../../lib/ids.ts';
+import { AttachmentLink } from '../../ui/attachment-link.tsx';
 import { Badge } from '../../ui/badge.tsx';
 import { Button, cn } from '../../ui/button.tsx';
 import { ConfirmDialog } from '../../ui/dialog.tsx';
@@ -270,6 +271,7 @@ function ApprovalRow({
           <p className="mt-0.5 break-words text-muted">
             {b.purpose} · {t('common.units.people', { count: b.attendees })}
           </p>
+          {b.attachment ? <AttachmentLink attachment={b.attachment} /> : null}
           <p className="mt-1 text-xs text-faint">
             {t('approvals.submitted', { time: format.instant(b.createdAt) })}
           </p>

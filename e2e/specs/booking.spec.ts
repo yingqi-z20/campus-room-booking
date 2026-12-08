@@ -1,5 +1,119 @@
+import { readFile } from 'node:fs/promises';
 import { addDays, zhShortDay } from '../support/db.ts';
 import { expect, expectNoOverflow, expectToast, snap, test } from '../support/test.ts';
+
+test('keeps the booking draft while its attachment finishes on another page', async ({
+  page,
+  signIn,
+}) => {
+  await signIn('demo.student3');
+  await page.goto('book');
+  const uploads = '**/api/v1/bookings/attachments';
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    uploads,
+    async (route) => {
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await Promise.all([
+      page.waitForRequest(uploads),
+      page.getByLabel('附件', { exact: true }).setInputFiles({
+        name: '议程.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('周会议程'),
+      }),
+    ]);
+    const browse = page.getByRole('link', { name: '浏览资源目录' });
+    const directory = page.getByRole('heading', { level: 1, name: '资源目录' });
+    await browse.click();
+    await expect(directory).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole('button', { name: '添加附件' })).toBeDisabled();
+    await page.getByLabel('预约用途').fill('讨论议程');
+    await browse.click();
+    await expect(directory).toBeVisible();
+    const result = page.waitForResponse(uploads);
+    release.resolve();
+    expect((await result).status()).toBe(200);
+    await page.goBack();
+    await expect(page.getByRole('button', { name: '移除附件 议程.txt' })).toBeVisible();
+    await expect(page.getByLabel('预约用途')).toHaveValue('讨论议程');
+    await page.reload();
+    await expect(page.getByRole('button', { name: '移除附件 议程.txt' })).toBeVisible();
+  } finally {
+    release.resolve();
+  }
+});
+
+test('clears the open booking form when another account signs in on a second tab', async ({
+  page,
+  context,
+  signIn,
+}) => {
+  await signIn('demo.student2');
+  await page.goto('book');
+  const purpose = page.getByLabel('预约用途');
+  await purpose.fill('上一位同学的预约');
+  await page.getByLabel('附件', { exact: true }).setInputFiles({
+    name: 'agenda.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('agenda'),
+  });
+  const attachment = page.getByRole('button', { name: '移除附件 agenda.txt' });
+  await expect(attachment).toBeVisible();
+
+  const other = await context.newPage();
+  await other.goto('book');
+  await other.getByRole('button', { name: /^当前账号/ }).click();
+  await other.getByRole('menuitem', { name: '退出登录' }).click();
+  await expect(other).toHaveURL(/\/rooms\/login/);
+  await expect(page).toHaveURL(/\/rooms\/login/);
+  await signIn('demo.student1', other);
+
+  // The original tab learns about the new SSO session while its cache is still fresh.
+  await expect(page.getByRole('button', { name: '当前账号：演示 · 王同学' })).toBeVisible();
+  await page.bringToFront();
+  await expect(purpose).toHaveValue('');
+  await expect(attachment).toHaveCount(0);
+  await purpose.fill('新预约');
+  await page.reload();
+  await expect(purpose).toHaveValue('新预约');
+  await expect(attachment).toHaveCount(0);
+});
+
+test('replaces a pending first session request when another tab signs out', async ({
+  page,
+  context,
+  signIn,
+}) => {
+  await signIn('demo.student2');
+  const opening = await context.newPage();
+  const received = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await opening.route(
+    '**/api/v1/auth/session',
+    async (route) => {
+      const previousSession = await route.fetch();
+      received.resolve();
+      await release.promise;
+      await route.fulfill({ response: previousSession });
+    },
+    { times: 1 },
+  );
+  try {
+    await opening.goto('book');
+    await received.promise;
+    await page.getByRole('button', { name: /^当前账号/ }).click();
+    await page.getByRole('menuitem', { name: '退出登录' }).click();
+    await expect(opening).toHaveURL(/\/rooms\/login/);
+  } finally {
+    release.resolve();
+  }
+});
 
 test('books from the week calendar; the manager approves one and rejects the other', async ({
   page,
@@ -36,8 +150,44 @@ test('books from the week calendar; the manager approves one and rejects the oth
   await page.getByRole('button', { name: '逐场预览' }).click();
   await expect(page.getByText('共 2 场：0 场立即生效，2 场需审批，0 场不可预约')).toBeVisible();
   await page.getByLabel('预约用途').fill('课题组周会');
+  const attachmentInput = page.getByLabel('附件', { exact: true });
+  const confirm = page.getByRole('button', { name: '确认提交' });
+  const empty = { name: '空文件.txt', mimeType: 'text/plain', buffer: Buffer.alloc(0) };
+  await attachmentInput.setInputFiles(empty);
+  await expect(confirm).toBeDisabled();
+  await page.getByRole('button', { name: '不附文件' }).click();
+  await expect(confirm).toBeEnabled();
+
+  // The attachment uploads as soon as it is picked; submitting claims it.
+  const plan = Buffer.from('%PDF-1.4 课题组周会议程');
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: '添加附件', exact: true }).click(),
+  ]);
+  await chooser.setFiles({ name: '活动方案.pdf', mimeType: 'application/pdf', buffer: plan });
+  await expect(page.getByRole('button', { name: '移除附件 活动方案.pdf' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '更换附件', exact: true })).toBeEnabled();
+  const replacement = { name: '新议程.txt', mimeType: 'text/plain', buffer: Buffer.from('新议程') };
+  await attachmentInput.setInputFiles(empty);
+  await expect(confirm).toBeDisabled();
   await expectNoOverflow(page);
-  await page.getByRole('button', { name: '确认提交' }).click();
+  await snap(page, 'booking-attachment-choice');
+  await page.getByRole('button', { name: '保留原附件' }).click();
+  await expect(confirm).toBeEnabled();
+
+  await page.route('**/api/v1/bookings/attachments', (route) => route.fulfill({ status: 503 }), {
+    times: 1,
+  });
+  await attachmentInput.setInputFiles(replacement);
+  await expect(page.getByRole('button', { name: '保留原附件' })).toBeVisible();
+  await expect(confirm).toBeDisabled();
+  await page.reload();
+  await page.getByRole('button', { name: '逐场预览' }).click();
+  await expect(page.getByText('共 2 场：0 场立即生效，2 场需审批，0 场不可预约')).toBeVisible();
+  await expect(confirm).toBeDisabled();
+  await page.getByRole('button', { name: '保留原附件' }).click();
+  await expectNoOverflow(page);
+  await confirm.click();
 
   await expect(page).toHaveURL(/\/me\/bookings/);
   await expect(page.getByText('预约已提交，请在这里跟踪各场次的审批进度。')).toBeVisible();
@@ -49,6 +199,9 @@ test('books from the week calendar; the manager approves one and rejects the oth
   await expect(row(tuesday)).toContainText('待审批');
   await expect(row(wednesday)).toContainText('待审批');
   await expect(row(tuesday)).toContainText('课题组周会 · 8 人');
+  const attachment = `下载附件：活动方案.pdf（${plan.length} B）`;
+  await expect(row(tuesday).getByRole('link', { name: attachment })).toBeVisible();
+  await expect(row(wednesday).getByRole('link', { name: attachment })).toBeVisible();
   await expectNoOverflow(page);
 
   // The teacher who manages the room decides.
@@ -90,6 +243,13 @@ test('books from the week calendar; the manager approves one and rejects the oth
   await manager.goto('admin/approvals');
   await expect(manager.getByRole('heading', { level: 1, name: '待审批' })).toBeVisible();
   const label = (day: string) => `${room.code} ${zhShortDay(day)} 13:30–15:10 演示 · 陈同学`;
+  // The managers can download what the applicant attached, never opened in the site.
+  const [download] = await Promise.all([
+    manager.waitForEvent('download'),
+    manager.getByRole('link', { name: attachment }).first().click(),
+  ]);
+  expect(download.suggestedFilename()).toBe('活动方案.pdf');
+  expect(await readFile(await download.path())).toEqual(plan);
   // Approving one request needs no confirmation; rejecting asks for an optional reason.
   await manager.getByRole('button', { name: `批准 ${label(tuesday)}` }).click();
   await expectToast(manager, '已批准 1 个申请');

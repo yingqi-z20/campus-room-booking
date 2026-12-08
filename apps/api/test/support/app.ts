@@ -227,7 +227,7 @@ export async function lockWaiters(t: TestApp, count = 1): Promise<void> {
 export function multipart(
   type: string,
   data: Buffer,
-  filename = 'upload',
+  filename: string | null = 'upload',
   field = 'file',
   fields: Record<string, string> = {},
 ) {
@@ -238,9 +238,10 @@ export function multipart(
         `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
     )
     .join('');
+  const fileParam = filename === null ? '' : `; filename="${filename}"`;
   const head = Buffer.from(
     text +
-      `--${boundary}\r\nContent-Disposition: form-data; name="${field}"; filename="${filename}"\r\n` +
+      `--${boundary}\r\nContent-Disposition: form-data; name="${field}"${fileParam}\r\n` +
       `Content-Type: ${type}\r\n\r\n`,
   );
   return {
