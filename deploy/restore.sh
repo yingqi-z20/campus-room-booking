@@ -2,9 +2,9 @@
 # 校园资源预约系统 · 恢复与恢复演练
 #
 #   ./restore.sh --drill backups/YYYYMMDD-HHMMSS    演练：在本次新建的临时库核对每张表的行数，
-#                                                     核对封面、相册和已发表评价配图的大小图文件，然后删除临时库
+#                                                     核对封面、相册和已发表评价配图的大小图，以及已提交的预约附件，然后删除临时库
 #   ./restore.sh backups/YYYYMMDD-HHMMSS            正式恢复：先在临时库核验，成功后才停服务、
-#                                                     替换数据库和照片（会要求确认，--yes 跳过确认）
+#                                                     替换数据库、照片和预约附件（会要求确认，--yes 跳过确认）
 #   正式恢复可加 --invalidate-sessions，在启动前清除快照中的会话和未完成的登录请求。
 #
 # 放在部署目录（compose.yaml 和 .env 所在的目录）里运行。备份由 backup.sh 生成。
@@ -63,12 +63,12 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 # Read through the gzip trailer even if tar stops at its end-of-archive marker.
-# backup.sh produces an uploads directory and photo paths without spaces.
+# backup.sh archives photos and attachments under uploads using file IDs in their paths.
 gzip -dc "$backup/uploads.tar.gz" | { LC_ALL=C tar -tvf - && cat >/dev/null; } |
   awk '{ path=$NF; sub(/^\.\//, "", path) }
        /^d/ && (path == "uploads/" || path == "uploads") { root=1 }
        /^-/ { print path }
-       END { if (!root) { print "照片归档缺少 uploads 目录" > "/dev/stderr"; exit 1 } }' |
+       END { if (!root) { print "上传文件归档缺少 uploads 目录" > "/dev/stderr"; exit 1 } }' |
   LC_ALL=C sort -u >"$work/archived"
 files=$(wc -l <"$work/archived" | tr -d ' ')
 echo "校验通过：$(wc -l <"$backup/counts.txt" | tr -d ' ') 张表，$files 个上传文件"
@@ -114,11 +114,31 @@ SQL
     LC_ALL=C sort -u >"$work/expected"
   LC_ALL=C comm -23 "$work/expected" "$work/archived" >"$work/missing"
   if [ -s "$work/missing" ]; then
-    echo "照片归档缺少数据库引用的文件：" >&2
+    echo "归档缺少数据库引用的照片：" >&2
     cat "$work/missing" >&2
     return 1
   fi
   echo "照片引用核对通过：$(wc -l <"$work/expected" | tr -d ' ') 个文件"
+}
+
+compare_attachments() {
+  # Older snapshots predate booking attachments.
+  dc exec -T db psql -U rooms -d "$1" -qtAX -v ON_ERROR_STOP=1 >"$work/attachment-ids" <<'SQL'
+select exists (select 1 from information_schema.columns where table_schema = 'public'
+  and table_name = 'booking_batches' and column_name = 'attachment_id') as has_attachments \gset
+\if :has_attachments
+select attachment_id from public.booking_batches where attachment_id is not null;
+\endif
+SQL
+  awk '{print "uploads/attachments/" $1}' "$work/attachment-ids" |
+    LC_ALL=C sort -u >"$work/expected-attachments"
+  LC_ALL=C comm -23 "$work/expected-attachments" "$work/archived" >"$work/missing-attachments"
+  if [ -s "$work/missing-attachments" ]; then
+    echo "归档缺少数据库引用的预约附件：" >&2
+    cat "$work/missing-attachments" >&2
+    return 1
+  fi
+  echo "预约附件核对通过：$(wc -l <"$work/expected-attachments" | tr -d ' ') 个文件"
 }
 
 restore_into() {
@@ -126,7 +146,7 @@ restore_into() {
 }
 
 if ! $drill && ! $yes; then
-  echo "核验通过后将用 $backup 替换当前的数据库和上传的照片，现有数据会丢失。"
+  echo "核验通过后将用 $backup 替换当前数据库和全部上传文件。快照之后上传的照片和预约附件也会丢失。"
   echo "建议先备份当前数据到独立目录，例如 ./backup.sh ./before-restore-$(date +%Y%m%d-%H%M%S)。"
   read -r -p "确认恢复请输入 restore：" answer
   [ "$answer" = restore ] || { echo "已取消"; exit 1; }
@@ -165,6 +185,7 @@ restore_into "$drill_db"
 echo "临时库恢复用时 $(($(date +%s) - started)) 秒"
 compare_counts "$drill_db"
 compare_photos "$drill_db"
+compare_attachments "$drill_db"
 drop_drill_db
 drill_db=
 if $drill; then
@@ -180,7 +201,7 @@ dc exec -T db psql -U rooms -d postgres -qX -v ON_ERROR_STOP=1 -c 'set client_mi
 create_restore_db rooms
 restore_into rooms
 compare_counts rooms
-echo "恢复上传的照片 …"
+echo "恢复照片和预约附件 …"
 dc run --rm --no-deps -T --entrypoint sh migrate \
   -c 'find /data/uploads -mindepth 1 -delete && tar -C /data -xzf -' <"$backup/uploads.tar.gz"
 if $invalidate_sessions; then

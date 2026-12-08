@@ -273,6 +273,7 @@ export async function buildSessionResponse(
       nowMinute: local.minute,
       assistant: ctx.config.assistant !== null,
       mail: ctx.config.mail.enabled,
+      uploadMaxBytes: ctx.config.uploads.maxBytes,
     },
   };
 }

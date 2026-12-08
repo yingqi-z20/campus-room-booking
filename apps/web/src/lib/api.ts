@@ -1,7 +1,14 @@
 import type { ErrorBody } from '@rooms/shared';
-import { API_BASE, toQuery, type QueryValue } from './base.ts';
+import { apiUrl, type QueryValue } from './base.ts';
+
+export const SESSION_PATH = '/auth/session';
 
 type Issue = NonNullable<ErrorBody['error']['issues']>[number];
+const fallbackCodes: Partial<Record<number, string>> = {
+  0: 'NETWORK',
+  401: 'UNAUTHENTICATED',
+  404: 'NOT_FOUND',
+};
 
 /** A failed API call, carrying the server's error code and message parameters. */
 export class ApiError extends Error {
@@ -14,7 +21,7 @@ export class ApiError extends Error {
   readonly requestId: string | undefined;
 
   constructor(status: number, body: Partial<ErrorBody['error']> | null) {
-    const code = body?.code ?? (status === 0 ? 'NETWORK' : 'INTERNAL');
+    const code = body?.code ?? fallbackCodes[status] ?? 'INTERNAL';
     super(code);
     this.name = 'ApiError';
     this.status = status;
@@ -30,6 +37,7 @@ export const isApiError = (err: unknown, code?: string): err is ApiError =>
   err instanceof ApiError && (code === undefined || err.code === code);
 
 let csrfToken: string | null = null;
+let sessionUserId: string | null = null;
 let refreshSession: (() => Promise<unknown>) | null = null;
 let onSignedOut: (() => void) | null = null;
 
@@ -42,7 +50,8 @@ export function configureApi(options: {
   onSignedOut = options.onSignedOut;
 }
 
-export function setCsrfToken(token: string | null): void {
+export function setApiSession(userId: string | null, token: string | null): void {
+  sessionUserId = userId;
   csrfToken = token;
 }
 
@@ -52,15 +61,17 @@ export interface RequestOptions {
   body?: unknown;
   query?: Record<string, QueryValue>;
   signal?: AbortSignal;
+  accept?: string;
 }
 
-async function send<T>(
+async function request(
   method: Method,
-  path: string,
+  url: string,
   options: RequestOptions,
-  retried: boolean,
-): Promise<T> {
-  const headers: Record<string, string> = { accept: 'application/json' };
+  retried = false,
+): Promise<Response> {
+  const userId = sessionUserId;
+  const headers: Record<string, string> = { accept: options.accept ?? 'application/json' };
   let body: BodyInit | undefined;
   if (options.body instanceof FormData) {
     body = options.body;
@@ -72,7 +83,7 @@ async function send<T>(
 
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}${toQuery(options.query)}`, {
+    res = await fetch(url, {
       method,
       headers,
       body,
@@ -87,10 +98,7 @@ async function send<T>(
     if (options.signal?.aborted) throw err;
     throw new ApiError(0, null);
   }
-  if (res.ok) {
-    if (res.status === 204) return undefined as T;
-    return (await res.json()) as T;
-  }
+  if (res.ok) return res;
   let error: Partial<ErrorBody['error']> | null;
   try {
     error = ((await res.json()) as Partial<ErrorBody>).error ?? null;
@@ -98,21 +106,43 @@ async function send<T>(
     error = null;
   }
   const failure = new ApiError(res.status, error);
+  // The session read is itself the recovery request. Let its caller handle a gateway error.
+  if (method === 'GET' && url === apiUrl(SESSION_PATH, options.query)) throw failure;
   // A stale page (new session, rotated token): fetch a fresh token once and retry.
   if (failure.code === 'CSRF_FAILED' && !retried && refreshSession) {
     await refreshSession();
-    return send(method, path, options, true);
+    if (userId === sessionUserId) return request(method, url, options, true);
   }
   if (failure.code === 'UNAUTHENTICATED') onSignedOut?.();
   throw failure;
 }
 
+async function send<T>(method: Method, path: string, options: RequestOptions): Promise<T> {
+  const res = await request(method, apiUrl(path, options.query), options);
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
 export const api = {
   get: <T>(path: string, query?: Record<string, QueryValue>, signal?: AbortSignal) =>
-    send<T>('GET', path, { query, signal }, false),
-  post: <T>(path: string, body?: unknown, query?: Record<string, QueryValue>) =>
-    send<T>('POST', path, { body, query }, false),
-  put: <T>(path: string, body?: unknown) => send<T>('PUT', path, { body }, false),
-  patch: <T>(path: string, body?: unknown) => send<T>('PATCH', path, { body }, false),
-  del: <T>(path: string) => send<T>('DELETE', path, {}, false),
+    send<T>('GET', path, { query, signal }),
+  post: <T>(
+    path: string,
+    body?: unknown,
+    query?: Record<string, QueryValue>,
+    signal?: AbortSignal,
+  ) => send<T>('POST', path, { body, query, signal }),
+  put: <T>(path: string, body?: unknown) => send<T>('PUT', path, { body }),
+  patch: <T>(path: string, body?: unknown) => send<T>('PATCH', path, { body }),
+  del: <T>(path: string) => send<T>('DELETE', path, {}),
+  download: async (url: string, signal: AbortSignal): Promise<Blob> => {
+    const res = await request('GET', url, { accept: 'application/octet-stream', signal });
+    if (
+      res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !==
+      'application/octet-stream'
+    ) {
+      throw new Error('Unexpected attachment content type');
+    }
+    return res.blob();
+  },
 };

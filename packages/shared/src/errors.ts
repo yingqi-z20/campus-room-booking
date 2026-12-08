@@ -75,9 +75,13 @@ export const ERROR_STATUS = {
   // Files
   INVALID_IMAGE: 400,
   PHOTO_UPLOAD_TIMEOUT: 408,
+  UPLOAD_TIMEOUT: 408,
   REVIEW_PHOTO_UPLOAD_LIMIT: 429,
   /** The room already has the most gallery photos it may have. */
   GALLERY_FULL: 409,
+  /** The staged booking attachment is gone, older than a day, someone else's, or already used. */
+  ATTACHMENT_EXPIRED: 400,
+  ATTACHMENT_UPLOAD_LIMIT: 429,
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_STATUS;

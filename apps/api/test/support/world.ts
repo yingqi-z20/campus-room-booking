@@ -124,15 +124,21 @@ export async function preview(client: Client, rows: Row[], attendees = 5) {
   return res.json<PreviewResponse>();
 }
 
-export function submitBody(
-  p: PreviewResponse,
-  options: { attendees?: number; purpose?: string; onlyAvailable?: boolean; key?: string } = {},
-) {
+export interface SubmitOptions {
+  attendees?: number;
+  purpose?: string;
+  onlyAvailable?: boolean;
+  key?: string;
+  attachmentId?: string;
+}
+
+export function submitBody(p: PreviewResponse, options: SubmitOptions = {}) {
   return {
     idempotencyKey: options.key ?? newKey(),
     purpose: options.purpose ?? '课题组讨论',
     attendees: options.attendees ?? 5,
     onlyAvailable: options.onlyAvailable ?? false,
+    ...(options.attachmentId && { attachmentId: options.attachmentId }),
     rows: p.rows.map((r) => ({
       roomId: r.roomId,
       day: r.day,
@@ -147,7 +153,7 @@ export function submitBody(
 export async function bookRaw(
   client: Client,
   rows: Row[],
-  options: { attendees?: number; purpose?: string; onlyAvailable?: boolean; key?: string } = {},
+  options: SubmitOptions = {},
 ): Promise<LightMyRequestResponse> {
   const p = await preview(client, rows, options.attendees ?? 5);
   return client.post(`${API}/bookings`, submitBody(p, options));
@@ -157,7 +163,7 @@ export async function bookRaw(
 export async function book(
   client: Client,
   rows: Row[],
-  options: { attendees?: number; purpose?: string; onlyAvailable?: boolean } = {},
+  options: Omit<SubmitOptions, 'key'> = {},
 ): Promise<BatchResult> {
   const res = await bookRaw(client, rows, options);
   expect(res.statusCode, res.body).toBe(200);

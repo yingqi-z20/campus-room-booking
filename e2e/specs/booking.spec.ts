@@ -1,5 +1,261 @@
+import { readFile } from 'node:fs/promises';
 import { addDays, zhShortDay } from '../support/db.ts';
 import { expect, expectNoOverflow, expectToast, snap, test } from '../support/test.ts';
+
+test('keeps the booking draft while its attachment finishes on another page', async ({
+  page,
+  signIn,
+}) => {
+  await signIn('demo.student3');
+  await page.goto('book');
+  const uploads = '**/api/v1/bookings/attachments';
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    uploads,
+    async (route) => {
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await Promise.all([
+      page.waitForRequest(uploads),
+      page.getByLabel('附件', { exact: true }).setInputFiles({
+        name: '议程.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('周会议程'),
+      }),
+    ]);
+    const browse = page.getByRole('link', { name: '浏览资源目录' });
+    const directory = page.getByRole('heading', { level: 1, name: '资源目录' });
+    await browse.click();
+    await expect(directory).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole('button', { name: '添加附件' })).toBeDisabled();
+    await page.getByLabel('预约用途').fill('讨论议程');
+    await browse.click();
+    await expect(directory).toBeVisible();
+    const result = page.waitForResponse(uploads);
+    release.resolve();
+    expect((await result).status()).toBe(200);
+    await page.goBack();
+    await expect(page.getByRole('button', { name: '移除附件 议程.txt' })).toBeVisible();
+    await expect(page.getByLabel('预约用途')).toHaveValue('讨论议程');
+    await page.reload();
+    await expect(page.getByRole('button', { name: '移除附件 议程.txt' })).toBeVisible();
+  } finally {
+    release.resolve();
+  }
+});
+
+test('cancels a replacement and can discard the batch during an upload', async ({
+  page,
+  signIn,
+}) => {
+  await signIn('demo.student3');
+  await page.goto('book');
+  const input = page.getByLabel('附件', { exact: true });
+  const original = { name: '原议程.txt', mimeType: 'text/plain', buffer: Buffer.from('议程') };
+  await input.setInputFiles(original);
+  const remove = page.getByRole('button', { name: '移除附件 原议程.txt' });
+  await expect(remove).toBeVisible();
+
+  const release = Promise.withResolvers<void>();
+  const uploads = '**/api/v1/bookings/attachments';
+  await page.route(uploads, async (route) => {
+    await release.promise;
+    await route.abort();
+  });
+  const replace = () =>
+    Promise.all([
+      page.waitForRequest(uploads),
+      input.setInputFiles({ ...original, name: '新议程.txt' }),
+    ]);
+  const cancel = page.getByRole('button', { name: '取消上传' });
+  try {
+    await replace();
+    await cancel.scrollIntoViewIfNeeded();
+    await expectNoOverflow(page);
+    await snap(page, 'booking-attachment-upload', { fullPage: false });
+    await cancel.click();
+    await expect(remove).toBeEnabled();
+    await page.getByRole('button', { name: '保留原附件' }).click();
+
+    await replace();
+    await page.getByRole('button', { name: '放弃整批' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: '放弃整批' }).click();
+    await expect(cancel).toHaveCount(0);
+    release.resolve();
+    await page.reload();
+    await expect(page.getByRole('button', { name: '添加附件' })).toBeEnabled();
+    await expect(remove).toHaveCount(0);
+  } finally {
+    release.resolve();
+  }
+});
+
+test('shows an offline upload error in the selected language', async ({
+  page,
+  context,
+  signIn,
+}) => {
+  await signIn('demo.student3');
+  await page.goto('book');
+  await expect(page.getByRole('button', { name: '添加附件' })).toBeEnabled();
+  // This isolated context stays offline, including while changing the shared user's language.
+  await context.setOffline(true);
+  await page.getByLabel('附件', { exact: true }).setInputFiles({
+    name: '材料.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('材料'),
+  });
+  await expect(page.getByText('无法连接服务器，请检查网络后重试')).toBeVisible();
+  await expect(page.getByRole('button', { name: '不附文件' })).toBeEnabled();
+  await page.getByRole('button', { name: '语言' }).click();
+  await page.getByRole('menuitem', { name: 'English' }).click();
+  const networkError = page.getByText(
+    'Cannot reach the server. Check your connection and try again.',
+  );
+  await expect(networkError).toBeVisible();
+  await page.getByRole('button', { name: 'Continue without a file' }).click();
+  await expect(networkError).toBeHidden();
+});
+
+test('clears the open booking form when another account signs in on a second tab', async ({
+  page,
+  context,
+  signIn,
+}) => {
+  await signIn('demo.student2');
+  await page.goto('book');
+  const purpose = page.getByLabel('预约用途');
+  await purpose.fill('上一位同学的预约');
+  await page.getByLabel('附件', { exact: true }).setInputFiles({
+    name: 'agenda.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('agenda'),
+  });
+  const attachment = page.getByRole('button', { name: '移除附件 agenda.txt' });
+  await expect(attachment).toBeVisible();
+
+  const other = await context.newPage();
+  await other.goto('book');
+  await other.getByRole('button', { name: /^当前账号/ }).click();
+  // The confirmed logout must hide the form even if this tab cannot recheck the cookie.
+  const session = '**/api/v1/auth/session';
+  await page.route(session, (route) => route.fulfill({ status: 503 }));
+  await Promise.all([
+    page.waitForResponse((res) => res.url().endsWith('/auth/session') && res.status() === 503),
+    other.getByRole('menuitem', { name: '退出登录' }).click(),
+  ]);
+  await expect(other).toHaveURL(/\/rooms\/login/);
+  await expect(page).toHaveURL(/\/rooms\/login/);
+  await expect(purpose).toHaveCount(0);
+  await page.unroute(session);
+  await signIn('demo.student1', other);
+
+  // The original tab learns about the new SSO session while its cache is still fresh.
+  await expect(page.getByRole('button', { name: '当前账号：演示 · 王同学' })).toBeVisible();
+  await page.bringToFront();
+  await expect(purpose).toHaveValue('');
+  await expect(attachment).toHaveCount(0);
+  await purpose.fill('新预约');
+  await page.reload();
+  await expect(purpose).toHaveValue('新预约');
+  await expect(attachment).toHaveCount(0);
+});
+
+test('clears a saved draft when another tab signs out during the first session request', async ({
+  page,
+  context,
+  signIn,
+}) => {
+  await signIn('demo.student2');
+  const opening = await context.newPage();
+  await opening.goto('book');
+  const purpose = opening.getByLabel('预约用途');
+  await purpose.fill('退出前的预约草稿');
+  const received = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await opening.route(
+    '**/api/v1/auth/session',
+    async (route) => {
+      const previousSession = await route.fetch();
+      received.resolve();
+      await release.promise;
+      await route.fulfill({ response: previousSession });
+    },
+    { times: 1 },
+  );
+  try {
+    await opening.reload();
+    await received.promise;
+    await page.getByRole('button', { name: /^当前账号/ }).click();
+    await page.getByRole('menuitem', { name: '退出登录' }).click();
+    await expect(opening).toHaveURL(/\/rooms\/login/);
+  } finally {
+    release.resolve();
+  }
+  // The same user would recover an uncleared draft on their next sign-in.
+  await expect(page).toHaveURL(/\/rooms\/login/);
+  await signIn('demo.student2');
+  await expect(purpose).toHaveValue('');
+  await opening.reload();
+  await expect(purpose).toHaveValue('');
+});
+
+test('waits for the fresh token when another tab opens during an upload retry', async ({
+  page,
+  context,
+  signIn,
+}) => {
+  await signIn('demo.student3');
+  const session = '**/api/v1/auth/session';
+  await page.route(
+    session,
+    async (route) => {
+      const res = await route.fetch();
+      const sessionData = (await res.json()) as Record<string, unknown>;
+      await route.fulfill({
+        response: res,
+        json: { ...sessionData, csrfToken: 'old-token' },
+      });
+    },
+    { times: 1 },
+  );
+  await page.goto('book');
+  await expect(page.getByRole('button', { name: '添加附件' })).toBeEnabled();
+
+  const refreshing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route(
+    session,
+    async (route) => {
+      refreshing.resolve();
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    const rejected = page.waitForResponse(
+      (res) => res.url().endsWith('/bookings/attachments') && res.status() === 403,
+    );
+    await page.getByLabel('附件', { exact: true }).setInputFiles({
+      name: '课表.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.alloc(9 * 1024 * 1024, 'a'),
+    });
+    expect(await (await rejected).json()).toMatchObject({ error: { code: 'CSRF_FAILED' } });
+    await refreshing.promise;
+    const other = await context.newPage();
+    await other.goto('book');
+    await expect(page.getByRole('button', { name: '移除附件 课表.txt' })).toBeVisible();
+  } finally {
+    release.resolve();
+  }
+});
 
 test('books from the week calendar; the manager approves one and rejects the other', async ({
   page,
@@ -36,8 +292,45 @@ test('books from the week calendar; the manager approves one and rejects the oth
   await page.getByRole('button', { name: '逐场预览' }).click();
   await expect(page.getByText('共 2 场：0 场立即生效，2 场需审批，0 场不可预约')).toBeVisible();
   await page.getByLabel('预约用途').fill('课题组周会');
+  const attachmentInput = page.getByLabel('附件', { exact: true });
+  const confirm = page.getByRole('button', { name: '确认提交' });
+  const empty = { name: '空文件.txt', mimeType: 'text/plain', buffer: Buffer.alloc(0) };
+  await attachmentInput.setInputFiles(empty);
+  await expect(confirm).toBeDisabled();
+  await page.getByRole('button', { name: '不附文件' }).click();
+  await expect(confirm).toBeEnabled();
+
+  // The attachment uploads as soon as it is picked; submitting claims it.
+  const plan = Buffer.from('%PDF-1.4 课题组周会议程');
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: '添加附件', exact: true }).click(),
+  ]);
+  await chooser.setFiles({ name: '活动方案.pdf', mimeType: 'application/pdf', buffer: plan });
+  await expect(page.getByRole('button', { name: '移除附件 活动方案.pdf' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '更换附件', exact: true })).toBeEnabled();
+  await snap(page, 'booking-attachment-form', { fullPage: false });
+  const replacement = { name: '新议程.txt', mimeType: 'text/plain', buffer: Buffer.from('新议程') };
+  await attachmentInput.setInputFiles(empty);
+  await expect(confirm).toBeDisabled();
   await expectNoOverflow(page);
-  await page.getByRole('button', { name: '确认提交' }).click();
+  await snap(page, 'booking-attachment-choice');
+  await page.getByRole('button', { name: '保留原附件' }).click();
+  await expect(confirm).toBeEnabled();
+
+  await page.route('**/api/v1/bookings/attachments', (route) => route.fulfill({ status: 503 }), {
+    times: 1,
+  });
+  await attachmentInput.setInputFiles(replacement);
+  await expect(page.getByRole('button', { name: '保留原附件' })).toBeVisible();
+  await expect(confirm).toBeDisabled();
+  await page.reload();
+  await page.getByRole('button', { name: '逐场预览' }).click();
+  await expect(page.getByText('共 2 场：0 场立即生效，2 场需审批，0 场不可预约')).toBeVisible();
+  await expect(confirm).toBeDisabled();
+  await page.getByRole('button', { name: '保留原附件' }).click();
+  await expectNoOverflow(page);
+  await confirm.click();
 
   await expect(page).toHaveURL(/\/me\/bookings/);
   await expect(page.getByText('预约已提交，请在这里跟踪各场次的审批进度。')).toBeVisible();
@@ -49,6 +342,9 @@ test('books from the week calendar; the manager approves one and rejects the oth
   await expect(row(tuesday)).toContainText('待审批');
   await expect(row(wednesday)).toContainText('待审批');
   await expect(row(tuesday)).toContainText('课题组周会 · 8 人');
+  const attachment = `下载附件：活动方案.pdf（${plan.length} B）`;
+  await expect(row(tuesday).getByRole('link', { name: attachment })).toBeVisible();
+  await expect(row(wednesday).getByRole('link', { name: attachment })).toBeVisible();
   await expectNoOverflow(page);
 
   // The teacher who manages the room decides.
@@ -90,6 +386,21 @@ test('books from the week calendar; the manager approves one and rejects the oth
   await manager.goto('admin/approvals');
   await expect(manager.getByRole('heading', { level: 1, name: '待审批' })).toBeVisible();
   const label = (day: string) => `${room.code} ${zhShortDay(day)} 13:30–15:10 演示 · 陈同学`;
+  // The managers can download what the applicant attached, never opened in the site.
+  const [download] = await Promise.all([
+    manager.waitForEvent('download'),
+    manager.getByRole('link', { name: attachment }).first().click(),
+  ]);
+  expect(download.suggestedFilename()).toBe('活动方案.pdf');
+  expect(await readFile(await download.path())).toEqual(plan);
+  await snap(manager, 'booking-attachment-download', { fullPage: false });
+  await manager.route(
+    '**/api/v1/bookings/*/attachment',
+    (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not Found' }),
+    { times: 1 },
+  );
+  await manager.getByRole('link', { name: attachment }).first().click();
+  await expectToast(manager, '此附件已不可用。');
   // Approving one request needs no confirmation; rejecting asks for an optional reason.
   await manager.getByRole('button', { name: `批准 ${label(tuesday)}` }).click();
   await expectToast(manager, '已批准 1 个申请');
@@ -134,6 +445,14 @@ test('books from the week calendar; the manager approves one and rejects the oth
   await expect(page.getByRole('switch', { name: '显示预约详情' })).toBeChecked();
   await expect(page.getByText('课题组周会')).toBeVisible();
   await expectNoOverflow(page);
+
+  await page.goto('me/bookings?when=all');
+  const file = row(tuesday).getByRole('link', { name: attachment });
+  await expect(file).toBeVisible();
+  await page.context().clearCookies();
+  await file.click();
+  await expect(page).toHaveURL(/\/rooms\/login/);
+  await expectToast(page, '请先登录');
 });
 
 test('adds sessions by teaching week and from CSV, then submits them as one batch', async ({

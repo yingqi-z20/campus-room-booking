@@ -59,7 +59,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
 
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
-  registerErrorHandling(app);
+  registerErrorHandling(app, config.uploads.maxBytes);
 
   const apiPrefix = `${config.basePath}/api/`;
   const apiV1 = `${apiPrefix}v1`;

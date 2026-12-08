@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { addToCart, cartSnapshot } from '../src/features/booking/cart.ts';
+import {
+  addToCart,
+  cartSnapshot,
+  draftSnapshot,
+  updateDraft,
+} from '../src/features/booking/cart.ts';
 import {
   assistantStorageKey,
   claimTabState,
@@ -34,6 +39,7 @@ describe('tab state', () => {
     vi.stubGlobal('sessionStorage', storage);
   });
   afterEach(() => {
+    resetTabState();
     vi.unstubAllGlobals();
   });
 
@@ -45,9 +51,9 @@ describe('tab state', () => {
     expect(storage.getItem('rooms.cart.v1')).toBe('{"rows":[]}');
   });
 
-  it('keeps it while signed out, and drops it when someone else signs in', () => {
+  it('keeps it while signed out, and drops it when someone else signs in', ({ onTestFinished }) => {
     const reset = vi.fn();
-    onTabStateReset(reset);
+    onTestFinished(onTabStateReset(reset));
     claimTabState('user-a');
     storage.setItem('rooms.cart.v1', '{"rows":[]}');
     storage.setItem('rooms.assistant.v1', '[]');
@@ -103,5 +109,29 @@ describe('tab state', () => {
     vi.stubGlobal('sessionStorage', undefined);
     expect(() => claimTabState('user-a')).not.toThrow();
     expect(() => resetTabState()).not.toThrow();
+  });
+
+  it.each([true, false])('resets the booking form on account changes (storage %s)', (available) => {
+    if (!available) vi.stubGlobal('sessionStorage', undefined);
+    claimTabState('user-a');
+    const upload = new AbortController();
+    const attachment = { id: '01a2538b-5b22-719a-8cff-bf2d86b261cf', name: '方案.pdf', bytes: 8 };
+    updateDraft({ attendees: '3', purpose: '周会', attachment, pendingUpload: upload });
+
+    claimTabState('user-a');
+    expect(draftSnapshot().attachment).toEqual(attachment);
+    expect(upload.signal.aborted).toBe(false);
+    claimTabState('user-b');
+    expect(upload.signal.aborted).toBe(true);
+    expect(draftSnapshot()).toEqual({
+      attendees: '',
+      purpose: '',
+      attachment: null,
+      attachmentNeedsChoice: false,
+      pendingUpload: null,
+      attachmentError: null,
+    });
+    updateDraft({ purpose: '新预约' });
+    expect(draftSnapshot().attachment).toBeNull();
   });
 });

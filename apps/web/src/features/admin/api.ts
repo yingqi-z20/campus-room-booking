@@ -26,7 +26,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import { sessionKey } from '../../app/session.tsx';
+import { sessionKey, useSessionClient } from '../../app/session.tsx';
 import { api } from '../../lib/api.ts';
 import type { QueryValue } from '../../lib/base.ts';
 import { bookingKeys } from '../booking/api.ts';
@@ -152,13 +152,14 @@ export function useCatalogUsage() {
 /** A catalog entry or term changed: everything that shows their names reloads. */
 function useCatalogChanged() {
   const qc = useQueryClient();
+  const sessionClient = useSessionClient();
   return () => {
+    void sessionClient.invalidateQueries({ queryKey: sessionKey });
     for (const queryKey of [
       roomKeys.catalog,
       adminKeys.catalogUsage,
       roomKeys.all,
       userKeys.all,
-      sessionKey,
       adminKeys.audit,
     ]) {
       void qc.invalidateQueries({ queryKey });

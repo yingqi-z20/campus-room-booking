@@ -8,14 +8,10 @@ import { uuidv7 } from '../../lib/ids.ts';
 import { roomPredicate } from '../access/access.ts';
 import { visibleReview } from '../reviews/visible.ts';
 import { processPhoto, removeImage, storeImage } from './images.ts';
+import { uploadedFile, withUploadSlot } from './uploads.ts';
 
 type PhotoKind = 'room_photo' | 'review_photo';
-const MAX_BUFFERED_PHOTO_UPLOADS = 4;
-const MAX_PHOTO_UPLOADS_PER_USER = 2;
 const MAX_CONCURRENT_PHOTO_CONVERSIONS = 2;
-const PHOTO_READ_TIMEOUT_MS = 120_000;
-// One entry per reservation, including concurrent uploads by the same user.
-const uploadOwners: string[] = [];
 let processingPhotos = 0;
 
 export const photoUrls = (id: string): Photo => ({
@@ -24,41 +20,14 @@ export const photoUrls = (id: string): Photo => ({
   large: `api/v1/files/${id}/large.webp`,
 });
 
-async function readImageParts(req: FastifyRequest): Promise<Buffer> {
-  let image: Buffer | undefined;
-  // Consume the whole form so the configured one-file and field limits also apply after the photo.
-  for await (const part of req.files()) {
-    if (!PhotoMediaType.safeParse(part.mimetype).success) {
-      part.file.resume();
-      throw new AppError('INVALID_IMAGE');
-    }
-    image = await part.toBuffer();
-  }
-  if (!image) throw new AppError('BAD_REQUEST');
-  return image;
-}
+const isPhotoType = (mimetype: string) => PhotoMediaType.safeParse(mimetype).success;
 
 export async function uploadedImage(req: FastifyRequest, reply: FastifyReply): Promise<Buffer> {
-  if (!req.isMultipart()) throw new AppError('UNSUPPORTED_MEDIA_TYPE');
-  if (req.raw.destroyed) throw new AppError('BAD_REQUEST');
-  const deadline = Promise.withResolvers<never>();
-  const timer = setTimeout(() => {
-    deadline.reject(new AppError('PHOTO_UPLOAD_TIMEOUT'));
-  }, PHOTO_READ_TIMEOUT_MS).unref();
-  try {
-    return await Promise.race([readImageParts(req), deadline.promise]);
-  } catch (error) {
-    if (!req.raw.readableEnded && !req.raw.destroyed) {
-      // Stop parsing before releasing the reader's reservation. Flush the error before closing.
-      req.raw.unpipe();
-      req.raw.pause();
-      reply.header('connection', 'close');
-      reply.raw.once('finish', () => req.raw.destroy());
-    }
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
+  const upload = await uploadedFile(req, reply, {
+    accept: { test: isPhotoType, invalid: 'INVALID_IMAGE' },
+    timeout: 'PHOTO_UPLOAD_TIMEOUT',
+  });
+  return upload.data;
 }
 
 function assertConversionCapacity() {
@@ -82,17 +51,8 @@ async function processUpload(
   reserveQuota?: () => Promise<void>,
 ) {
   assertConversionCapacity();
-  if (uploadOwners.length >= MAX_BUFFERED_PHOTO_UPLOADS) throw new AppError('BUSY');
-  if (uploadOwners.filter((owner) => owner === userId).length >= MAX_PHOTO_UPLOADS_PER_USER) {
-    throw new AppError('RATE_LIMITED');
-  }
-  uploadOwners.push(userId);
-  try {
-    // Keep the reservation until decoding is done. Each body has its own multipart size limit.
-    return await convertUpload(await readUpload(), reserveQuota);
-  } finally {
-    uploadOwners.splice(uploadOwners.indexOf(userId), 1);
-  }
+  // Keep the reservation until decoding is done. Each body has its own multipart size limit.
+  return withUploadSlot(userId, async () => convertUpload(await readUpload(), reserveQuota));
 }
 
 /** Encode before locking the room or booking. Both variants are on disk before the file row is visible. */

@@ -14,12 +14,12 @@
 | ---------- | -------------------------------------------------------------------------------------------------------------- |
 | api        | Fastify 服务：`<APP_BASE_URL>/api/v1/…` 的接口、网页的静态文件、健康检查和指标。不保存会话状态，会话在数据库里 |
 | worker     | 后台进程：发邮件、处理过期申请、判定爽约、清理过期数据。没有 HTTP 端口                                         |
-| PostgreSQL | 唯一的存储，除了照片文件（在 `uploads` 数据卷里）                                                              |
+| PostgreSQL | 唯一的存储，除了照片和预约附件文件（在 `uploads` 数据卷里）                                                    |
 | 命令行     | `node src/cli.ts`：迁移、创建应急管理员、灌演示数据、检查 worker                                               |
 | 网页       | React 单页应用，构建后由 api 提供；所有数据经接口获取                                                          |
 | 模拟身份源 | `tools/dev-idp`，只用于开发和测试站                                                                            |
 
-api、worker、命令行和模拟身份源用同一个镜像，各自执行不同的启动命令。api 将业务状态写入数据库，用 PostgreSQL 的 `LISTEN/NOTIFY` 通知 worker 检查邮件队列。api 和 worker 还共用照片目录，分别负责写入和清理文件。启用邮件后，worker 连接 SMTP 发送汇总邮件，api 连接 SMTP 发送后台测试邮件。api 也负责与配置的身份源和大模型服务通信。
+api、worker、命令行和模拟身份源用同一个镜像，各自执行不同的启动命令。api 将业务状态写入数据库，用 PostgreSQL 的 `LISTEN/NOTIFY` 通知 worker 检查邮件队列。api 和 worker 还共用上传目录（照片和预约附件），分别负责写入和清理文件。启用邮件后，worker 连接 SMTP 发送汇总邮件，api 连接 SMTP 发送后台测试邮件。api 也负责与配置的身份源和大模型服务通信。
 
 ## 代码结构
 
@@ -51,7 +51,7 @@ e2e/                 端到端测试（Playwright）
 
 JSON 业务接口主要使用 `packages/shared/src/contracts` 中的 Zod 定义。服务端按路由校验请求并序列化响应，网页复用这些类型。路由注册时生成接口说明，可从 `<APP_BASE_URL>/api/v1/openapi.json` 获取。业务错误的 JSON 包含 `error.code` 和 `error.requestId`，还可能带 `params`、`issues` 或 `data`。例如 `STALE_PREVIEW` 通过 `data` 返回新的预约预检结果。
 
-文件接口另有传输格式。OpenAPI 将 `multipart/form-data` 的文件字段列为必填项，CSV 导入预览和执行使用 `file`，资源封面、相册和评价配图使用 `photo`。服务端也兼容自定义文件字段名，并忽略最多 10 个附带的文本字段。上传图片时，文件部分的 `Content-Type` 须为 `image/jpeg`、`image/png` 或 `image/webp`。下载导入模板和统计、预约导出时响应为 `text/csv`（UTF-8，含 BOM），资源照片和评价配图为 `image/webp`，签到二维码为 `image/svg+xml`。
+文件接口另有传输格式。OpenAPI 将 `multipart/form-data` 的文件字段列为必填项，CSV 导入预览和执行、预约附件使用 `file`，资源封面、相册和评价配图使用 `photo`。服务端也兼容自定义文件字段名，并忽略最多 10 个附带的文本字段。上传图片时，文件部分的 `Content-Type` 须为 `image/jpeg`、`image/png` 或 `image/webp`。下载导入模板和统计、预约导出时响应为 `text/csv`（UTF-8，含 BOM），资源照片和评价配图为 `image/webp`，签到二维码为 `image/svg+xml`，预约附件一律为 `application/octet-stream`。
 
 以下示例在测试站点以校级管理员登录后，在本站浏览器控制台预览一行用户导入。浏览器随同源请求发送会话 Cookie。写请求将当前会话的 `csrfToken` 放入 `X-CSRF-Token` 请求头。浏览器根据 `FormData` 自动生成带 boundary 的 Content-Type。
 
@@ -89,15 +89,15 @@ if (plan.token) {
 
 表定义在 `apps/api/src/db/schema.ts`，按用途分组：
 
-| 分组     | 表                                                                                                                                      |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| 目录     | `campuses`、`buildings`、`departments`、`tags`、`terms`（学期）、`rooms`、`room_tags`、`files`（照片）、`room_photos`（封面以外的图片） |
-| 人员     | `users`、`user_identities`（统一身份认证的身份）、`admin_roles`、`room_grants`（资源管理员）                                            |
-| 登录     | `sessions`、`auth_requests`（进行中的统一身份认证登录）、`rate_limits`                                                                  |
-| 开放时间 | `time_templates`、`room_template_assignments`、`room_day_exceptions`                                                                    |
-| 预约     | `booking_batches`、`bookings`、`attendance_events`、`no_show_strikes`、`booking_restrictions`、`reviews`、`review_photos`               |
-| 通知     | `notifications`（站内通知）、`email_outbox`（待发和已发的汇总邮件）                                                                     |
-| 系统     | `audit_log`、`settings`、`job_runs`（后台任务的运行记录）、`instance`（校区时区）                                                       |
+| 分组     | 表                                                                                                                                                |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 目录     | `campuses`、`buildings`、`departments`、`tags`、`terms`（学期）、`rooms`、`room_tags`、`files`（照片和预约附件）、`room_photos`（封面以外的图片） |
+| 人员     | `users`、`user_identities`（统一身份认证的身份）、`admin_roles`、`room_grants`（资源管理员）                                                      |
+| 登录     | `sessions`、`auth_requests`（进行中的统一身份认证登录）、`rate_limits`                                                                            |
+| 开放时间 | `time_templates`、`room_template_assignments`、`room_day_exceptions`                                                                              |
+| 预约     | `booking_batches`、`bookings`、`attendance_events`、`no_show_strikes`、`booking_restrictions`、`reviews`、`review_photos`                         |
+| 通知     | `notifications`（站内通知）、`email_outbox`（待发和已发的汇总邮件）                                                                               |
+| 系统     | `audit_log`、`settings`、`job_runs`（后台任务的运行记录）、`instance`（校区时区）                                                                 |
 
 几点约定：
 
@@ -135,7 +135,17 @@ if (plan.token) {
 3. 服务端逐场给出**不可预约**（`blocked`，附原因）、**待审批**（`pending`）或**立即批准**（`auto`）的结果，并统计与这一场重叠的其他待审申请数。每场的预检标记（`stamp`）绑定申请人、资源、日期、起止时间和结果类别。
 4. 用户确认后，请求带上合并后各场的预检标记和一个幂等键。服务端在事务里重新预检。任何一场的标记过期，整批返回 `STALE_PREVIEW` 和新的预检结果，供用户再次确认。其他人的待审申请数发生变化时，只要该场的结果类别相同，原标记仍然有效。
 5. 预检仍有效时，只要含有不可预约的场次，默认整批拒绝（`CONFLICTS_UNRESOLVED`）。用户可以修改或移除这些场次，也可以勾选“仅提交可用场次”，一次提交其余待审和立即批准的场次。勾选后若所有场次都不可预约，接口返回 `NO_BOOKABLE_ROWS`。
-6. 一批预约成功写入后，同一用户用同一幂等键重试会得到第一次的结果。同一个键改用于不同的场次、用途、人数或“仅提交可用场次”选项，接口返回 `IDEMPOTENCY_MISMATCH`。
+6. 一批预约成功写入后，同一用户用同一幂等键重试会得到第一次的结果。同一个键改用于不同的场次、用途、人数、附件或“仅提交可用场次”选项，接口返回 `IDEMPOTENCY_MISMATCH`。
+
+### 附件
+
+每次提交可以附一个任意格式的文件，补充用途以外的信息（活动方案、审批单等），同一批的所有场次共用。上传中可以取消，也可以放弃整批预约。替换文件失败或取消替换后，可以重新选文件、确认保留原附件或移除附件。提交后不能更改附件。
+
+- 网页在选好文件时就上传到 `POST /bookings/attachments`，得到文件 ID、清理后的文件名和大小。文件原样存为 `UPLOAD_DIR/attachments/<id>`，在 `files` 表登记为 `booking_attachment`。大小上限是 `UPLOAD_MAX_MB`，与照片共用每个进程的上传名额（见“评价”）。
+- 每个账号每 15 分钟最多尝试上传 8 次，超过返回 429 `RATE_LIMITED`。从首次成功暂存起，每个账号在 24 小时内最多暂存 24 个附件，超过返回 429 `ATTACHMENT_UPLOAD_LIMIT`。读取表单超过 120 秒返回 408 `UPLOAD_TIMEOUT`。中断和失败的上传只计入尝试次数。
+- 提交请求用 `attachmentId` 认领它。服务端在提交事务里按文件 ID、类型和上传人锁定本人的附件，再检查文件是否在过去 24 小时内上传且仍未被认领。不满足时整批不生效，返回 400 `ATTACHMENT_EXPIRED`，申请人可以重新上传或选择不附文件。`booking_batches.attachment_id` 有唯一约束，一个文件只属于一批。
+- 申请人和这些场次所在资源的管理者（与能看到用途的人相同）在预约详情里看到附件名和大小，从 `GET /bookings/:id/attachment` 下载。按场次授权：只管理其中一项资源的人只能通过那项资源的场次下载。响应一律为 `application/octet-stream`、`Content-Disposition: attachment`，并带 `Content-Security-Policy: default-src 'none'; sandbox` 和 `private, no-store`，浏览器不会在本站内打开它。
+- 没有被认领的附件一天后由清理任务删除。已认领的附件随预约保留，预约本身不会被删除。
 
 判断分两类（`modules/bookings/evaluate.ts`）：
 
@@ -151,7 +161,7 @@ if (plan.token) {
 - 提交时先锁申请人，再按 id 顺序锁住涉及的所有资源（`for no key update`），然后才判断和写入。同一项资源的预约写入因此是串行的，不会两个人同时抢到同一时段；
 - 立即生效的预约会让别人与之重叠的待审申请直接"未通过"（原因 `superseded`），并通知他们；
 - 兜底：数据库对已批准的预约有排他约束 `bookings_no_overlap`（同一项资源、同一天、时间区间不重叠）。按上面的加锁方式它不应该被触发，触发了会记 `error` 日志并计入指标 `rooms_db_invariant_violations`；
-- 业务事务使用 READ COMMITTED，默认最多等锁 3 秒，每条语句最多运行 30 秒。批量导入、排期变更等操作把锁等待上限延长到 10 秒。死锁和序列化失败最多重试整个事务两次。重试耗尽、等锁或语句超时时，接口返回 503“系统繁忙”，并计入 `rooms_db_tx_busy`。涉及多类业务记录时，按用户、资源、预约的顺序锁定所需记录，同类按 id 排序，通知最后写。
+- 业务事务使用 READ COMMITTED，默认最多等锁 3 秒，每条语句最多运行 30 秒。批量导入、排期变更等操作把锁等待上限延长到 10 秒。死锁和序列化失败最多重试整个事务两次。重试耗尽、等锁或语句超时时，接口返回 503“系统繁忙”，并计入 `rooms_db_tx_busy`。涉及多类业务记录时，按用户、资源、预约、文件的顺序锁定所需记录，同类按 id 排序，通知最后写。
 
 ### 状态
 
@@ -244,7 +254,7 @@ approved ──> cancelled | revoked
 
 - 统一身份认证（OIDC 或 OAuth2）登录，授权码 + PKCE；本地密码只给应急管理员，用 argon2id 保存。细节见 [sso.md](sso.md)；
 - 会话令牌由 `HttpOnly`、`SameSite=Lax` Cookie 携带，数据库存其哈希。HTTPS 站点另设 `Secure`。修改数据的 API 请求检查来源（`Origin`，缺少时检查 `Sec-Fetch-Site`）。已登录会话的写请求还须发送 `X-CSRF-Token`，本地密码登录接口豁免此请求头；
-- 按用户（未登录按地址）每分钟限流，计数在各 api 进程的内存里。登录失败次数、AI 预约助手和测试邮件的每小时用量，以及评价图片的 24 小时上传次数，都记在数据库的 `rate_limits` 表里，由多个 api 进程共用。
+- 按用户（未登录按地址）每分钟限流，计数在各 api 进程的内存里。登录失败次数、AI 预约助手和测试邮件的每小时用量，以及评价图片和预约附件的 24 小时上传次数，都记在数据库的 `rate_limits` 表里，由多个 api 进程共用。
 - 其余见 [operations.md](operations.md#安全)。
 
 ## AI 预约助手
@@ -267,13 +277,14 @@ approved ──> cancelled | revoked
 
 ## 后台进程
 
-| 任务         | 频率                     | 内容                                                       |
-| ------------ | ------------------------ | ---------------------------------------------------------- |
-| 心跳         | 30 秒                    | 健康检查和"运行状态"页据此判断 worker 是否在运行           |
-| 发送邮件     | 收到通知时，另外每 30 秒 | 见上文                                                     |
-| 处理过期申请 | 1 分钟                   | 到开始时间仍待审的申请标为已失效                           |
-| 爽约判定     | 1 分钟                   | 每次最多处理 500 人                                        |
-| 清理过期数据 | 1 小时                   | 过期的会话、登录请求、限流计数，旧邮件记录，不再引用的照片 |
+| 任务         | 频率                     | 内容                                                                                       |
+| ------------ | ------------------------ | ------------------------------------------------------------------------------------------ |
+| 心跳         | 30 秒                    | 健康检查和"运行状态"页据此判断 worker 是否在运行                                           |
+| 发送邮件     | 收到通知时，另外每 30 秒 | 见上文                                                                                     |
+| 处理过期申请 | 1 分钟                   | 到开始时间仍待审的申请标为已失效                                                           |
+| 爽约判定     | 1 分钟                   | 每次最多处理 500 人                                                                        |
+| 清理过期数据 | 1 小时                   | 过期的会话、登录请求、限流计数，旧邮件记录，不再引用的照片，一天内没有被提交认领的预约附件 |
+| 核对预约附件 | 24 小时                  | 分批核对附件目录与数据库，删除超过一天的临时文件和缺少数据库记录的文件                     |
 
 每个任务的上次运行时间、结果和错误记在 `job_runs` 里。多个 worker 可以同时运行，它们共用同一组运行记录和同一条心跳，“运行状态”页只能看出至少有一个 worker 在运行。数据库行锁和状态检查协调预约与签到状态变更，邮件通过租约领取，故障后可能重复投递，见上文“通知和邮件”。停止时 worker 等待当前任务收尾，最多 150 秒。
 

@@ -57,9 +57,12 @@ export const zhCN = {
     CHECKIN_NO_BOOKING: '你在该资源没有正在签到时间内的预约',
     INVALID_IMAGE: '无法识别的图片，请上传 JPEG、PNG 或 WebP',
     PHOTO_UPLOAD_TIMEOUT: '照片上传超时，请重试',
+    UPLOAD_TIMEOUT: '上传超时，请重试',
     REVIEW_PHOTO_UPLOAD_LIMIT:
       '本账号在当前 24 小时内的 {max} 次评价图片上传额度已用完，请稍后再试',
     GALLERY_FULL: '除封面外每项资源最多 {max} 张图片',
+    ATTACHMENT_EXPIRED: '附件已失效，请重新上传',
+    ATTACHMENT_UPLOAD_LIMIT: '本账号在当前 24 小时内的 {max} 次附件上传额度已用完，请稍后再试',
   },
   reasons: {
     ROOM_UNAVAILABLE: '资源已停用或不存在',

@@ -1,9 +1,10 @@
 import { candidateKey, compareStrings, parseClock, clock } from '@rooms/shared';
 import type { BatchResult, PreviewResponse, PreviewRow } from '@rooms/shared/contracts';
-import { LayoutGrid, Pencil, Trash2, X } from 'lucide-react';
-import { useState } from 'react';
+import { LayoutGrid, Paperclip, Pencil, Trash2, X } from 'lucide-react';
+import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
+import { useSite } from '../../app/session.tsx';
 import { useFormat } from '../../i18n/format.ts';
 import { useI18n } from '../../i18n/index.ts';
 import { isApiError } from '../../lib/api.ts';
@@ -16,15 +17,17 @@ import { Checkbox, Field, Input, RowCheckbox, Segmented } from '../../ui/field.t
 import { Card, EmptyState, Notice, PageHeader } from '../../ui/layout.tsx';
 import { Table, Td, Th } from '../../ui/table.tsx';
 import { AddSessions } from './add-sessions.tsx';
-import { usePreview, useSubmitBooking } from './api.ts';
+import { stageAttachment, usePreview, useSubmitBooking } from './api.ts';
 import {
+  cancelDraftUpload,
   clearCart,
-  loadDraft,
+  clearDraft,
   removeFromCart,
   retimeRow,
-  saveDraft,
+  setDraftAttachment,
+  updateDraft,
   useCart,
-  type CartDraft,
+  useCartDraft,
   type CartRow,
 } from './cart.ts';
 
@@ -77,10 +80,14 @@ function Checkout() {
   const { t } = useI18n();
   const format = useFormat();
   const navigate = useNavigate();
+  const site = useSite();
   const cart = useCart();
   const preview = usePreview();
   const submit = useSubmitBooking();
-  const [draft, setDraft] = useState<CartDraft>(loadDraft);
+  const draft = useCartDraft();
+  const uploading = draft.pendingUpload !== null;
+  const needsChoice = draft.attachmentNeedsChoice && !uploading;
+  const fileInput = useRef<HTMLInputElement>(null);
   const [checked, setChecked] = useState<Checked | null>(null);
   const [onlyAvailable, setOnlyAvailable] = useState(false);
   const [staleNotice, setStaleNotice] = useState(false);
@@ -95,10 +102,27 @@ function Checkout() {
   const available = summary ? summary.total - summary.blocked : 0;
   const skipping = summary !== null && summary.blocked > 0 && onlyAvailable;
 
-  const updateDraft = (patch: Partial<CartDraft>) => {
-    const next = { ...draft, ...patch };
-    setDraft(next);
-    saveDraft(next);
+  const maxSize = format.fileSize(site.uploadMaxBytes);
+  const attachmentIssue = draft.attachmentError ?? 'attachmentIncomplete';
+  const attachmentMessage =
+    typeof attachmentIssue === 'string'
+      ? t(`booking.form.${attachmentIssue}`, { size: maxSize })
+      : errorMessage(attachmentIssue.cause, format);
+  const pickAttachment = (file: File | undefined) => {
+    if (!file) return;
+    if (file.size === 0) {
+      updateDraft({
+        attachmentNeedsChoice: true,
+        attachmentError: 'attachmentEmpty',
+      });
+    } else if (file.size > site.uploadMaxBytes) {
+      updateDraft({
+        attachmentNeedsChoice: true,
+        attachmentError: 'attachmentTooLarge',
+      });
+    } else {
+      void stageAttachment(file);
+    }
   };
 
   let why: string | null = null;
@@ -107,6 +131,8 @@ function Checkout() {
   else if (!checked) why = t('booking.submit.whyPreview');
   else if (!fresh) why = t('booking.submit.whyStale');
   else if (!draft.purpose.trim()) why = t('booking.submit.whyPurpose');
+  else if (uploading) why = t('booking.submit.whyUploading');
+  else if (needsChoice) why = t('booking.submit.whyAttachment');
   else if (available === 0) why = t('booking.submit.whyNone');
   else if (summary && summary.blocked > 0 && !onlyAvailable) {
     why = t('booking.submit.whyBlocked', { count: summary.blocked });
@@ -132,8 +158,9 @@ function Checkout() {
   const runSubmit = () => {
     if (!checked || !fresh || why !== null) return;
     const purpose = draft.purpose.trim();
+    const attachmentId = draft.attachment?.id;
     // The same content keeps its key, so a retry after a lost response replays the first result.
-    const content = JSON.stringify([purpose, attendees, skipping, basis]);
+    const content = JSON.stringify([purpose, attendees, skipping, basis, attachmentId ?? null]);
     const key = attempt?.content === content ? attempt.key : newKey();
     setAttempt({ key, content });
     submit.mutate(
@@ -141,6 +168,7 @@ function Checkout() {
         idempotencyKey: key,
         purpose,
         attendees,
+        ...(attachmentId && { attachmentId }),
         onlyAvailable: skipping,
         rows: checked.result.rows.map(({ roomId, day, start, end, stamp }) => ({
           roomId,
@@ -153,7 +181,7 @@ function Checkout() {
       {
         onSuccess: (result) => {
           clearCart();
-          saveDraft(null);
+          clearDraft();
           void navigate('/me/bookings', { state: { submitted: result } satisfies SubmittedState });
         },
         onError: (err) => {
@@ -163,6 +191,12 @@ function Checkout() {
           ) {
             setChecked({ basis, result: err.data });
             setStaleNotice(true);
+          } else if (isApiError(err, 'ATTACHMENT_EXPIRED')) {
+            updateDraft({
+              attachment: null,
+              attachmentNeedsChoice: true,
+              attachmentError: { cause: err },
+            });
           } else {
             toast.error(errorMessage(err, format));
           }
@@ -209,6 +243,69 @@ function Checkout() {
               />
             )}
           </Field>
+          <Field
+            className="sm:col-span-2"
+            label={t('booking.form.attachment')}
+            hint={t('booking.form.attachmentHint', { size: maxSize })}
+            error={needsChoice ? attachmentMessage : undefined}
+          >
+            {(control) => (
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                {draft.attachment ? (
+                  <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md border border-line bg-pale py-0.5 pr-0.5 pl-2 text-sm text-ink">
+                    <Paperclip className="size-4 shrink-0 text-muted" aria-hidden />
+                    <span className="min-w-0 truncate">{draft.attachment.name}</span>
+                    <span className="shrink-0 text-xs text-muted tabular-nums">
+                      {format.fileSize(draft.attachment.bytes)}
+                    </span>
+                    <IconButton
+                      label={t('booking.form.attachmentRemove', { name: draft.attachment.name })}
+                      icon={<X className="size-4" aria-hidden />}
+                      disabled={uploading || submit.isPending}
+                      onClick={() => setDraftAttachment(null)}
+                    />
+                  </span>
+                ) : null}
+                <Button
+                  aria-describedby={control['aria-describedby']}
+                  size="sm"
+                  icon={<Paperclip className="size-4" aria-hidden />}
+                  loading={uploading}
+                  disabled={uploading || submit.isPending}
+                  onClick={() => fileInput.current?.click()}
+                >
+                  {draft.attachment
+                    ? t('booking.form.attachmentReplace')
+                    : t('booking.form.attachmentChoose')}
+                </Button>
+                {uploading ? (
+                  <Button size="sm" onClick={cancelDraftUpload}>
+                    {t('booking.form.attachmentCancel')}
+                  </Button>
+                ) : null}
+                {needsChoice ? (
+                  <Button size="sm" onClick={() => setDraftAttachment(draft.attachment)}>
+                    {draft.attachment
+                      ? t('booking.form.attachmentKeep')
+                      : t('booking.form.attachmentSkip')}
+                  </Button>
+                ) : null}
+                {/* The label names the input, so the button keeps its own name. */}
+                <input
+                  ref={fileInput}
+                  id={control.id}
+                  type="file"
+                  hidden
+                  tabIndex={-1}
+                  disabled={uploading || submit.isPending}
+                  onChange={(e) => {
+                    pickAttachment(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
+              </div>
+            )}
+          </Field>
         </div>
 
         <div className="mt-5 flex flex-col gap-3 border-t border-line pt-4">
@@ -247,7 +344,13 @@ function Checkout() {
             <Button
               variant="quiet"
               className="sm:ml-auto"
-              disabled={cart.rows.length === 0 && !draft.purpose && !draft.attendees}
+              disabled={
+                cart.rows.length === 0 &&
+                !draft.purpose &&
+                !draft.attendees &&
+                !draft.attachment &&
+                !draft.attachmentNeedsChoice
+              }
               onClick={() => setDiscarding(true)}
             >
               {t('booking.submit.discard')}
@@ -268,8 +371,7 @@ function Checkout() {
         variant="danger"
         onConfirm={() => {
           clearCart();
-          saveDraft(null);
-          setDraft({ attendees: '', purpose: '' });
+          clearDraft();
           setChecked(null);
           setOnlyAvailable(false);
           setStaleNotice(false);

@@ -407,6 +407,7 @@ describe('cleanup', () => {
       rateLimits: 1,
       mail: 1,
       photos: 1,
+      attachments: 0,
       strayFiles: 3,
     });
     const exists = (name: string) =>

@@ -46,9 +46,9 @@ import { Rating } from '../../ui/stars.tsx';
 import {
   CART_LIMIT,
   coveringRow,
-  loadDraft,
-  saveDraft,
+  draftSnapshot,
   toggleSlot,
+  updateDraft,
   useCart,
 } from '../booking/cart.ts';
 import { useLocationOf, type RoomLinkState } from '../rooms/room-page.tsx';
@@ -169,8 +169,7 @@ function historyOf(
 /** Carries the head count into the booking form, unless the person has filled it in. */
 function prefillAttendees(attendees: number) {
   if (attendees <= 1) return;
-  const draft = loadDraft();
-  if (!draft.attendees.trim()) saveDraft({ ...draft, attendees: String(attendees) });
+  if (!draftSnapshot().attendees.trim()) updateDraft({ attendees: String(attendees) });
 }
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;

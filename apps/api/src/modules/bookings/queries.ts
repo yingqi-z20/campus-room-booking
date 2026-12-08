@@ -12,6 +12,7 @@ import { roomPredicate } from '../access/access.ts';
 import { photoUrls } from '../files/photos.ts';
 import { reviewPhotoIds } from '../reviews/photos.ts';
 import { matchingRoomIds, roomCodeKey } from '../rooms/codes.ts';
+import { toAttachment } from './attachments.ts';
 
 interface Row {
   id: string;
@@ -44,6 +45,8 @@ interface Row {
   body: string | null;
   hidden: boolean | null;
   photo_ids: string[];
+  attachment_name: string | null;
+  attachment_bytes: number | null;
 }
 
 export const BOOKING_SELECT = sql`
@@ -52,12 +55,14 @@ export const BOOKING_SELECT = sql`
          b.checkin_mode, b.checkin_opens_at, b.checkin_closes_at, b.attendance,
          b.checked_in_at, b.created_at, r.id as room_id, r.code as room_code,
          r.name as room_name, r.name_en as room_name_en, u.id as user_id,
-         u.name as user_name, u.username, v.score, v.body, v.hidden, ${reviewPhotoIds}
+         u.name as user_name, u.username, v.score, v.body, v.hidden, ${reviewPhotoIds},
+         fa.name as attachment_name, fa.bytes as attachment_bytes
   from bookings b
   join booking_batches bb on bb.id = b.batch_id
   join rooms r on r.id = b.room_id
   join users u on u.id = b.user_id
-  left join reviews v on v.booking_id = b.id`;
+  left join reviews v on v.booking_id = b.id
+  left join files fa on fa.id = bb.attachment_id`;
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
@@ -74,6 +79,7 @@ export function toBooking(r: Row): BookingOut {
     status: r.status,
     attendees: r.attendees,
     purpose: r.purpose,
+    attachment: toAttachment(r.id, r.attachment_name, r.attachment_bytes),
     outcome: {
       reason: r.outcome_reason,
       note: r.outcome_note,

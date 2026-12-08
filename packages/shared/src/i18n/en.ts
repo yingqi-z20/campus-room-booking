@@ -67,9 +67,13 @@ export const en: Messages = {
     CHECKIN_NO_BOOKING: 'You have no booking for this resource with an open check-in window.',
     INVALID_IMAGE: 'Unrecognised image. Please upload JPEG, PNG or WebP.',
     PHOTO_UPLOAD_TIMEOUT: 'The photo upload timed out. Please try again.',
+    UPLOAD_TIMEOUT: 'The upload timed out. Please try again.',
     REVIEW_PHOTO_UPLOAD_LIMIT:
       'You have used all {max} review photo uploads for this 24-hour period. Please try again later.',
     GALLERY_FULL: 'A resource can have at most {max} photos besides its cover.',
+    ATTACHMENT_EXPIRED: 'The attachment is no longer available. Please upload it again.',
+    ATTACHMENT_UPLOAD_LIMIT:
+      'You have used all {max} attachment uploads for this 24-hour period. Please try again later.',
   },
   reasons: {
     ROOM_UNAVAILABLE: 'The resource is disabled or does not exist',

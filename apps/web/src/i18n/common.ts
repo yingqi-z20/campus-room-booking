@@ -55,6 +55,10 @@ export const common = defineMessages(
       unsaved: '有未保存的修改',
       reasonPlaceholder: '请填写理由（会告知申请人）',
     },
+    attachment: {
+      download: '下载附件：{name}（{size}）',
+      unavailable: '此附件已不可用。',
+    },
     pager: {
       summary_one: '共 {count} 条',
       summary_other: '共 {count} 条',
@@ -180,6 +184,10 @@ export const common = defineMessages(
       max: 'Must be at most {max}',
       unsaved: 'You have unsaved changes',
       reasonPlaceholder: 'Reason (shown to the applicant)',
+    },
+    attachment: {
+      download: 'Download attachment: {name} ({size})',
+      unavailable: 'This attachment is no longer available.',
     },
     pager: {
       summary_one: '{count} item',

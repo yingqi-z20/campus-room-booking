@@ -49,6 +49,7 @@ export function makeFormat(locale: Locale, tz: string) {
     minimumFractionDigits: 1,
     maximumFractionDigits: 1,
   });
+  const size = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   const conjunction = new Intl.ListFormat('en', { style: 'long', type: 'conjunction' });
   const instant = (iso: string) => formatInstant(Date.parse(iso), tz, locale);
   return {
@@ -105,6 +106,14 @@ export function makeFormat(locale: Locale, tz: string) {
     tenths: (n: number) => tenths.format(n),
     /** "38.0%": always one decimal, for percentages compared down a column. */
     percentTenths: (ratio: number) => percentTenths.format(ratio),
+    /** "820 B", "12.5 KB", "3 MB" (binary multiples, as file managers show them). */
+    fileSize: (bytes: number) => {
+      if (bytes < 1024) return `${number.format(bytes)} B`;
+      const kb = bytes / 1024;
+      const roundedKb = Math.round(kb * 10) / 10;
+      if (roundedKb < 1024) return `${size.format(roundedKb)} KB`;
+      return `${size.format(kb / 1024)} MB`;
+    },
     /** Message parameters with instants rendered as campus wall time. */
     params: (params: Params | undefined): Params | undefined => {
       if (!params) return params;

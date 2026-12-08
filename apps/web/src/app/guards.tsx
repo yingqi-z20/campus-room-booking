@@ -1,8 +1,16 @@
-import type { ReactNode } from 'react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { useState, type ReactNode } from 'react';
 import { Navigate, useLocation, useRouteError } from 'react-router';
 import { useI18n } from '../i18n/index.ts';
+import { createQueryClient } from '../lib/query.ts';
 import { Button, LinkButton } from '../ui/button.tsx';
 import { useCapabilities, useUser, type Capabilities } from './session.tsx';
+
+/** A late mutation response can only update the cache of the account that started it. */
+function UserPages({ children }: { children: ReactNode }) {
+  const [client] = useState(createQueryClient);
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
 
 /** Signed-out visitors go to the sign-in page and come back afterwards. */
 export function RequireUser({ children }: { children: ReactNode }) {
@@ -12,7 +20,7 @@ export function RequireUser({ children }: { children: ReactNode }) {
     const next = `${location.pathname}${location.search}`;
     return <Navigate to={`/login?next=${encodeURIComponent(next)}`} replace />;
   }
-  return <>{children}</>;
+  return <UserPages key={user.id}>{children}</UserPages>;
 }
 
 /** Pages for some roles only; others see "not found" (the server refuses them anyway). */

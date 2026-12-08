@@ -9,6 +9,7 @@ import { useFormat } from '../../i18n/format.ts';
 import { useI18n } from '../../i18n/index.ts';
 import { useTitle } from '../../lib/hooks.ts';
 import { useCampusNow, type CampusNow } from '../../lib/now.ts';
+import { AttachmentLink } from '../../ui/attachment-link.tsx';
 import { AttendanceBadge, Badge, StatusBadge } from '../../ui/badge.tsx';
 import { Button, cn, LinkButton } from '../../ui/button.tsx';
 import { ConfirmDialog } from '../../ui/dialog.tsx';
@@ -378,6 +379,7 @@ function BookingItem({
               people: t('common.units.people', { count: b.attendees }),
             })}
           </p>
+          {b.attachment ? <AttachmentLink attachment={b.attachment} /> : null}
           {outcome ? (
             <p className="mt-1 text-xs leading-relaxed break-words text-muted">{outcome}</p>
           ) : null}

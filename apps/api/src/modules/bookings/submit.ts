@@ -24,6 +24,7 @@ import { notify } from '../notifications/notify.ts';
 import { PENDING_COLUMNS } from './approvals.ts';
 import type { PendingCandidate } from './arbiter.ts';
 import { spanKey } from './arbiter.ts';
+import { claimAttachment } from './attachments.ts';
 import { loadEvalContext } from './context.ts';
 import {
   approvalRequestEvents,
@@ -89,7 +90,10 @@ function requestHash(input: SubmitInput): string {
   const rows = input.rows
     .map((r) => `${r.roomId}|${r.day}|${r.start}|${r.end}`)
     .sort(compareStrings);
-  return sha256Hex(JSON.stringify([input.purpose, input.attendees, input.onlyAvailable, rows]));
+  const parts: unknown[] = [input.purpose, input.attendees, input.onlyAvailable, rows];
+  // Left out when absent, so batches submitted before attachments existed still replay.
+  if (input.attachmentId) parts.push(input.attachmentId);
+  return sha256Hex(JSON.stringify(parts));
 }
 
 async function replay(
@@ -112,10 +116,10 @@ class ExemptionLost extends Error {}
 /**
  * Submits a batch. Protocol: replay without a transaction → lock the applicant → replay
  * again → lock all rooms (id order) → evaluate and compare stamps → reject the requests
- * that auto-approved rows displace → insert every row in one statement → audit and
- * notify → check once more that the applicant still manages the rooms whose rules their
- * rows bypassed → commit. If not, nothing is booked and the reply shows the rows as they
- * stand now.
+ * that auto-approved rows displace → lock and check the staged attachment, if any →
+ * insert every row in one statement → audit and notify → check once more that the
+ * applicant still manages the rooms whose rules their rows bypassed → commit. If not,
+ * nothing is booked and the reply shows the rows as they stand now.
  */
 export async function submitBooking(
   ctx: AppContext,
@@ -197,6 +201,8 @@ export async function submitBooking(
       );
     }
 
+    // Files are locked after bookings, as when a review claims its photos.
+    if (input.attachmentId) await claimAttachment(tx, actor.userId, input.attachmentId);
     const batchId = uuidv7();
     const items = accepted.map((r) => ({
       id: uuidv7(),
@@ -214,9 +220,9 @@ export async function submitBooking(
     };
     await tx.query(sql`
       insert into booking_batches (id, user_id, idempotency_key, request_hash, purpose, attendees,
-                                   result)
+                                   attachment_id, result)
       values (${batchId}, ${actor.userId}, ${input.idempotencyKey}, ${hash}, ${input.purpose},
-              ${input.attendees}, ${JSON.stringify(result)}::jsonb)`);
+              ${input.attendees}, ${input.attachmentId ?? null}, ${JSON.stringify(result)}::jsonb)`);
     const inserted = await tx.query<ChangedBooking>(sql`
       with ins as (
         insert into bookings (id, batch_id, user_id, room_id, day, start_min, end_min, status,

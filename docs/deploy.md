@@ -105,7 +105,7 @@ openssl rand -hex 24
 | `MAIL_RECIPIENT_DOMAINS`                         | 收件域白名单，逗号分隔，子域名也算；留空不限制                                                                                                                                                                                |
 | `METRICS_TOKEN`                                  | 设置后开启 `/metrics`（至少 16 个字符），见 [operations.md](operations.md#监控)                                                                                                                                               |
 | `SITE_NOINDEX`                                   | 测试环境可设为 `true`：页面和响应头带 noindex                                                                                                                                                                                 |
-| `UPLOAD_MAX_MB`                                  | 资源照片和 CSV 导入的大小上限，默认 10                                                                                                                                                                                        |
+| `UPLOAD_MAX_MB`                                  | 资源照片、评价配图、预约附件和 CSV 导入的大小上限，默认 10                                                                                                                                                                    |
 | `RATE_LIMIT_PER_MINUTE`                          | 每人（未登录时按地址）每分钟的请求上限，默认 600，0 为不限                                                                                                                                                                    |
 | `SESSION_IDLE_MINUTES`、`SESSION_ABSOLUTE_HOURS` | 闲置多久、最长多久后要重新登录，默认 720 分钟、168 小时                                                                                                                                                                       |
 | `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`       | AI 预约助手（OpenAI 兼容接口），三项都设置才启用                                                                                                                                                                              |
@@ -158,7 +158,7 @@ Caddy 把整个站点转发给 api，站点在子路径时也一样，路径由 
 - `proxy_pass http://127.0.0.1:3000;` 不带路径，原样转发 `/rooms/…`，前缀由 api 处理，不要去掉；
 - `location = /rooms { return 308 /rooms/…; }`：有人输入不带末尾斜杠的地址时转到 `/rooms/`。没有这一条，`/rooms` 不会被转发给 api，落到 `server` 里的其他规则上；
 - `proxy_set_header X-Forwarded-For $remote_addr;`：nginx 是最外层的代理时只传客户端的地址，不把客户端自带的 `X-Forwarded-For` 接着往后传。`TRUST_PROXY` 信任所有私有地址，接着传的话，校园网里用私有地址上网的人就能借这个头冒充别的地址，绕过按地址的登录限制，也会让操作日志里的地址不准。nginx 前面还有学校的负载均衡等代理时，由最外层的代理改写这个头，这里改用 `$proxy_add_x_forwarded_for`；那个代理不是私有地址时，把它的地址加进 `TRUST_PROXY`；
-- `client_max_body_size` 比 `UPLOAD_MAX_MB` 大一些（示例为 12m），否则上传照片、导入 CSV 会被 nginx 以 413 拒绝；
+- `client_max_body_size` 比 `UPLOAD_MAX_MB` 大一些（示例为 12m），否则上传照片、预约附件和导入 CSV 会被 nginx 以 413 拒绝；
 - `proxy_read_timeout 120s`：AI 预约助手的一次回答可能要几十秒；
 - `expires off;`：`server` 里设了 `expires`（如 `expires 1d`）时，nginx 会把接口响应的 `Cache-Control: no-store` 改写成 `max-age=86400`，浏览器就会把登录状态、预约列表这些接口数据缓存一天；
 - 站点不在子路径、整站转发（`location /`）时，另加 `location = /metrics { return 404; }`。

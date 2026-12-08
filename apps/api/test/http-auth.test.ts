@@ -8,6 +8,7 @@ import {
   TEST_ORIGIN,
   createTestApp,
   errorCode,
+  multipart,
   seedLocalUser,
   type TestApp,
 } from './support/app.ts';
@@ -401,6 +402,7 @@ describe('operations endpoints', () => {
       ['/admin/rooms/{id}/photo', 'put', 'photo'],
       ['/admin/rooms/{id}/gallery', 'post', 'photo'],
       ['/bookings/{id}/review/photos', 'post', 'photo'],
+      ['/bookings/attachments', 'post', 'file'],
     ] as const) {
       const binary = { type: 'string', format: 'binary' };
       const image = { contentType: 'image/jpeg, image/png, image/webp' };
@@ -432,6 +434,7 @@ describe('operations endpoints', () => {
       ['/admin/stats.csv', 'text/csv'],
       ['/admin/rooms/{id}/qr.svg', 'image/svg+xml'],
       ['/files/{id}/{variant}', 'image/webp'],
+      ['/bookings/{id}/attachment', 'application/octet-stream'],
     ] as const) {
       expect(doc.paths[API + path]).toMatchObject({
         get: { responses: { 200: { content: { [type]: { schema: { type: 'string' } } } } } },
@@ -454,10 +457,15 @@ describe('deployment switches', () => {
       await c.get(`${API}/auth/session`);
       await c.get(`${API}/auth/session`);
       // Three requests per minute allowed: the fourth is refused.
-      const limited = await c.get(`${API}/auth/session`);
+      const form = multipart('text/plain', Buffer.from('agenda'));
+      const limited = await c.post(`${API}/bookings/attachments`, form.payload, {
+        ...form.headers,
+        connection: 'keep-alive',
+      });
       expect(limited.statusCode).toBe(429);
       expect(errorCode(limited)).toBe('RATE_LIMITED');
       expect(limited.headers['retry-after']).toBeTruthy();
+      expect(limited.headers.connection).not.toBe('close');
     } finally {
       await other.close();
     }

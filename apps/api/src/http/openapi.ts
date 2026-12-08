@@ -1,5 +1,10 @@
 import type { SwaggerTransformObject } from '@fastify/swagger';
-import { CsvUploadBody, PhotoMediaType, PhotoUploadBody } from '@rooms/shared/contracts';
+import {
+  AttachmentUploadBody,
+  CsvUploadBody,
+  PhotoMediaType,
+  PhotoUploadBody,
+} from '@rooms/shared/contracts';
 import type { FastifyContextConfig, FastifySchema } from 'fastify';
 import { jsonSchemaTransform } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -16,7 +21,10 @@ function fileSchema(fields: FastifySchema): FastifyContextConfig {
   };
 }
 
-function upload(form: typeof CsvUploadBody | typeof PhotoUploadBody, contentType?: string) {
+function upload(
+  form: typeof CsvUploadBody | typeof PhotoUploadBody | typeof AttachmentUploadBody,
+  contentType?: string,
+) {
   return fileSchema({
     consumes: ['multipart/form-data'],
     body: form.meta({
@@ -31,6 +39,7 @@ function upload(form: typeof CsvUploadBody | typeof PhotoUploadBody, contentType
 
 export const csvUpload = upload(CsvUploadBody);
 export const photoUpload = upload(PhotoUploadBody, PhotoMediaType.options.join(', '));
+export const attachmentUpload = upload(AttachmentUploadBody);
 
 /** Add transport details to the published document after Fastify generates its operations. */
 export function describeOperations(
@@ -70,11 +79,14 @@ export function describeOperations(
   return spec;
 }
 
-export function fileDownload(contentType: 'text/csv' | 'image/svg+xml' | 'image/webp') {
+export function fileDownload(
+  contentType: 'text/csv' | 'image/svg+xml' | 'image/webp' | 'application/octet-stream',
+) {
+  const text = contentType === 'text/csv' || contentType === 'image/svg+xml';
   return fileSchema({
     produces: [contentType],
     response: {
-      200: contentType === 'image/webp' ? z.file() : z.string(),
+      200: text ? z.string() : z.file(),
     },
   });
 }
