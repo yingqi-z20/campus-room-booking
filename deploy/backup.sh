@@ -6,7 +6,7 @@
 # 放在部署目录（compose.yaml 和 .env 所在的目录）里运行，不用停服务。每份备份是一个以时间命名的目录：
 #
 #   db.dump          数据库，pg_dump 自定义格式（restore.sh 用 pg_restore 恢复）
-#   uploads.tar.gz   上传的资源照片和评价配图
+#   uploads.tar.gz   上传的资源照片、评价配图和预约附件
 #   counts.txt       备份里每张表的行数（从 db.dump 本身数出来，恢复演练时核对）
 #   SHA256SUMS       以上文件的校验和
 #
@@ -45,7 +45,7 @@ dc exec -T db pg_restore --data-only --file=- <"$work/db.dump" |
   LC_ALL=C sort >"$work/counts.txt"
 [ -s "$work/counts.txt" ] || { echo "没有数出任何表，备份可能不完整" >&2; exit 1; }
 
-# 上传的照片：从数据卷打包（不依赖 api 正在运行）。
+# 从数据卷打包照片和预约附件（不依赖 api 正在运行）。
 dc run --rm --no-deps -T --entrypoint tar migrate -C /data -czf - uploads >"$work/uploads.tar.gz"
 
 (cd "$work" && sha256 db.dump uploads.tar.gz counts.txt >SHA256SUMS)

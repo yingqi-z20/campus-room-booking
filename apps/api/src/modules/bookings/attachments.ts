@@ -41,23 +41,27 @@ export async function stageBookingAttachment(
   return withUploadSlot(actor.userId, async () => {
     const upload = await readUpload();
     if (upload.data.length === 0) throw new AppError('BAD_REQUEST');
-    await ctx.db.tx(async (tx) => {
-      // Other uploads can take the last slot while this body is being read.
-      const attempts = await rateHit(tx, quotaKey, DAY_MS);
-      if (attempts > BOOKING_ATTACHMENT_UPLOADS_PER_DAY) throw uploadLimitError();
-    });
     const id = uuidv7();
     const name = attachmentName(upload.filename);
     const bytes = upload.data.length;
     const dir = ctx.config.uploads.dir;
     await storeAttachment(dir, id, upload.data);
+    const hash = sha256Hex(upload.data);
+    let awaitingCommit = false;
     try {
-      await ctx.db.query(sql`
-        insert into files (id, kind, sha256, bytes, name, created_by)
-        values (${id}, 'booking_attachment', ${sha256Hex(upload.data)}, ${bytes}, ${name},
-                ${actor.userId})`);
+      await ctx.db.tx(async (tx) => {
+        awaitingCommit = false;
+        // Another upload can take the last slot while this file is being written.
+        const attempts = await rateHit(tx, quotaKey, DAY_MS);
+        if (attempts > BOOKING_ATTACHMENT_UPLOADS_PER_DAY) throw uploadLimitError();
+        await tx.query(sql`
+          insert into files (id, kind, sha256, bytes, name, created_by)
+          values (${id}, 'booking_attachment', ${hash}, ${bytes}, ${name}, ${actor.userId})`);
+        awaitingCommit = true;
+      });
     } catch (err) {
-      await removeAttachment(dir, id).catch(() => undefined);
+      // A lost COMMIT reply can mean the row exists. Let the worker check before unlinking.
+      if (!awaitingCommit) await removeAttachment(dir, id).catch(() => undefined);
       throw err;
     }
     return { id, name, bytes };
@@ -71,11 +75,14 @@ export async function stageBookingAttachment(
  */
 export async function claimAttachment(tx: Tx, userId: string, fileId: string): Promise<void> {
   // Cleanup skips a locked file; after cleanup has deleted it, this finds nothing.
-  await tx.query(sql`select id from files where id = ${fileId} for no key update`);
+  const owned = await tx.one<{ id: string }>(sql`
+    select id from files
+    where id = ${fileId} and kind = 'booking_attachment' and created_by = ${userId}
+    for no key update`);
+  if (!owned) throw new AppError('ATTACHMENT_EXPIRED');
   const file = await tx.one<{ id: string }>(sql`
     select f.id from files f
-    where f.id = ${fileId} and f.kind = 'booking_attachment' and f.created_by = ${userId}
-      and f.created_at >= app_now() - interval '1 day'
+    where f.id = ${fileId} and f.created_at >= app_now() - interval '24 hours'
       and not exists (select 1 from booking_batches bb where bb.attachment_id = f.id)`);
   if (!file) throw new AppError('ATTACHMENT_EXPIRED');
 }

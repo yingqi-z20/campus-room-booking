@@ -46,13 +46,12 @@ test('discards a pending assistant reply as soon as the user signs out', async (
     const response = page.waitForResponse('**/api/v1/assistant');
     releaseReply.resolve();
     await (await response).finished();
-    await expect(page.getByRole('heading', { name: '你想了解什么？' })).toBeVisible();
+    await expect(page).toHaveURL(/\/rooms\/login/);
     await expect(inbox).toHaveCount(0);
   } finally {
     releaseReply.resolve();
     releaseSession.resolve();
   }
-  await expect(page).toHaveURL(/\/rooms\/login/);
   await signIn('demo.student1');
   await page.goto('assistant');
   await expect(page.getByRole('heading', { name: '你想了解什么？' })).toBeVisible();

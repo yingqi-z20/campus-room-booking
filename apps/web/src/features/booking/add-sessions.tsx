@@ -13,6 +13,7 @@ import { useId, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { useFormat } from '../../i18n/format.ts';
 import { useI18n } from '../../i18n/index.ts';
+import { saveDownload } from '../../lib/download.ts';
 import { errorMessage } from '../../lib/errors.ts';
 import { campusNow, useCampusNow } from '../../lib/now.ts';
 import { Button, cn } from '../../ui/button.tsx';
@@ -665,12 +666,10 @@ function CsvForm() {
     const code = Object.values(cart.rooms)[0]?.code ?? 'A-101';
     const day = addDays(campusNow().day, 7);
     const content = `\uFEFF${t('booking.add.csvHeader')}\r\n${code},${day},13:00,14:00\r\n${code},${day},14:00,15:00\r\n`;
-    const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = t('booking.add.csvFileName');
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    saveDownload(
+      new Blob([content], { type: 'text/csv;charset=utf-8' }),
+      t('booking.add.csvFileName'),
+    );
   };
 
   const add = () => {

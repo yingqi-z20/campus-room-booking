@@ -61,7 +61,7 @@ async function sweepFiles(q: Queryable, folder: string, pattern: RegExp): Promis
 export async function deleteUnclaimedAttachments(tx: Tx): Promise<{ id: string }[]> {
   const candidates = await tx.query<{ id: string }>(sql`
     select f.id from files f
-    where f.kind = 'booking_attachment' and f.created_at < app_now() - interval '1 day'
+    where f.kind = 'booking_attachment' and f.created_at < app_now() - interval '24 hours'
       and not exists (select 1 from booking_batches bb where bb.attachment_id = f.id)
     order by f.id for update skip locked`);
   if (!candidates.length) return [];

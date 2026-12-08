@@ -227,7 +227,7 @@ function persistDraft(draft: CartDraft | null): void {
 /** The upload belongs to the tab's draft and can finish while the user visits another page. */
 interface DraftState extends CartDraft {
   pendingUpload: AbortController | null;
-  attachmentError: string | null;
+  attachmentError: 'attachmentEmpty' | 'attachmentTooLarge' | { cause: unknown } | null;
 }
 
 let draft: DraftState = { ...loadDraft(), pendingUpload: null, attachmentError: null };
@@ -249,6 +249,13 @@ export function setDraftAttachment(attachment: StagedAttachment | null): void {
     pendingUpload: null,
     attachmentError: null,
   });
+}
+
+export function cancelDraftUpload(): void {
+  if (!draft.pendingUpload) return;
+  draft.pendingUpload.abort();
+  // A cancelled replacement still needs a decision about the previous attachment.
+  updateDraft({ pendingUpload: null, attachmentNeedsChoice: draft.attachment !== null });
 }
 
 export function clearDraft(): void {

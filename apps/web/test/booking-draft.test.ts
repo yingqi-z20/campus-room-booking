@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.stubGlobal('document', { baseURI: 'https://example.edu/rooms/', documentElement: {} });
 const { makeFormat } = await import('../src/i18n/format.ts');
-const { loadDraft, updateDraft } = await import('../src/features/booking/cart.ts');
+const { cancelDraftUpload, draftSnapshot, loadDraft, updateDraft } =
+  await import('../src/features/booking/cart.ts');
 
 /** Enough of the Web Storage API for these tests (Node has no sessionStorage). */
 class MemoryStorage {
@@ -51,6 +52,15 @@ describe('booking form draft', () => {
       JSON.stringify({ attendees: '8', purpose: '周会', attachment: { id: 'not-an-id' } }),
     );
     expect(loadDraft().attachment).toBeNull();
+  });
+
+  it('clears the pending choice when the first upload is cancelled', () => {
+    const upload = new AbortController();
+    updateDraft({ attachment: null, attachmentNeedsChoice: true, pendingUpload: upload });
+    cancelDraftUpload();
+    expect(upload.signal.aborted).toBe(true);
+    expect(draftSnapshot().pendingUpload).toBeNull();
+    expect(loadDraft()).toMatchObject({ attachment: null, attachmentNeedsChoice: false });
   });
 });
 

@@ -4,7 +4,7 @@ import { LayoutGrid, Paperclip, Pencil, Trash2, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
-import { useSite, useUser } from '../../app/session.tsx';
+import { useSite } from '../../app/session.tsx';
 import { useFormat } from '../../i18n/format.ts';
 import { useI18n } from '../../i18n/index.ts';
 import { isApiError } from '../../lib/api.ts';
@@ -17,8 +17,9 @@ import { Checkbox, Field, Input, RowCheckbox, Segmented } from '../../ui/field.t
 import { Card, EmptyState, Notice, PageHeader } from '../../ui/layout.tsx';
 import { Table, Td, Th } from '../../ui/table.tsx';
 import { AddSessions } from './add-sessions.tsx';
-import { usePreview, useStageAttachment, useSubmitBooking } from './api.ts';
+import { stageAttachment, usePreview, useSubmitBooking } from './api.ts';
 import {
+  cancelDraftUpload,
   clearCart,
   clearDraft,
   removeFromCart,
@@ -55,7 +56,6 @@ const newKey = () =>
 
 export function ComposePage() {
   const { t } = useI18n();
-  const user = useUser();
   useTitle(t('booking.page.title'));
   return (
     <>
@@ -70,7 +70,7 @@ export function ComposePage() {
       />
       <div className="flex flex-col gap-5">
         <AddSessions />
-        <Checkout key={user?.id} />
+        <Checkout />
       </div>
     </>
   );
@@ -84,7 +84,6 @@ function Checkout() {
   const cart = useCart();
   const preview = usePreview();
   const submit = useSubmitBooking();
-  const stageAttachment = useStageAttachment();
   const draft = useCartDraft();
   const uploading = draft.pendingUpload !== null;
   const needsChoice = draft.attachmentNeedsChoice && !uploading;
@@ -104,17 +103,22 @@ function Checkout() {
   const skipping = summary !== null && summary.blocked > 0 && onlyAvailable;
 
   const maxSize = format.fileSize(site.uploadMaxBytes);
+  const attachmentIssue = draft.attachmentError ?? 'attachmentIncomplete';
+  const attachmentMessage =
+    typeof attachmentIssue === 'string'
+      ? t(`booking.form.${attachmentIssue}`, { size: maxSize })
+      : errorMessage(attachmentIssue.cause, format);
   const pickAttachment = (file: File | undefined) => {
     if (!file) return;
     if (file.size === 0) {
       updateDraft({
         attachmentNeedsChoice: true,
-        attachmentError: t('booking.form.attachmentEmpty'),
+        attachmentError: 'attachmentEmpty',
       });
     } else if (file.size > site.uploadMaxBytes) {
       updateDraft({
         attachmentNeedsChoice: true,
-        attachmentError: t('booking.form.attachmentTooLarge', { size: maxSize }),
+        attachmentError: 'attachmentTooLarge',
       });
     } else {
       void stageAttachment(file);
@@ -191,7 +195,7 @@ function Checkout() {
             updateDraft({
               attachment: null,
               attachmentNeedsChoice: true,
-              attachmentError: errorMessage(err, format),
+              attachmentError: { cause: err },
             });
           } else {
             toast.error(errorMessage(err, format));
@@ -243,11 +247,7 @@ function Checkout() {
             className="sm:col-span-2"
             label={t('booking.form.attachment')}
             hint={t('booking.form.attachmentHint', { size: maxSize })}
-            error={
-              needsChoice
-                ? (draft.attachmentError ?? t('booking.form.attachmentIncomplete'))
-                : undefined
-            }
+            error={needsChoice ? attachmentMessage : undefined}
           >
             {(control) => (
               <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -278,6 +278,11 @@ function Checkout() {
                     ? t('booking.form.attachmentReplace')
                     : t('booking.form.attachmentChoose')}
                 </Button>
+                {uploading ? (
+                  <Button size="sm" onClick={cancelDraftUpload}>
+                    {t('booking.form.attachmentCancel')}
+                  </Button>
+                ) : null}
                 {needsChoice ? (
                   <Button size="sm" onClick={() => setDraftAttachment(draft.attachment)}>
                     {draft.attachment
@@ -340,12 +345,11 @@ function Checkout() {
               variant="quiet"
               className="sm:ml-auto"
               disabled={
-                uploading ||
-                (cart.rows.length === 0 &&
-                  !draft.purpose &&
-                  !draft.attendees &&
-                  !draft.attachment &&
-                  !needsChoice)
+                cart.rows.length === 0 &&
+                !draft.purpose &&
+                !draft.attendees &&
+                !draft.attachment &&
+                !draft.attachmentNeedsChoice
               }
               onClick={() => setDiscarding(true)}
             >

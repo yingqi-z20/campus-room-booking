@@ -15,7 +15,7 @@ import type {
   UserPage,
 } from '@rooms/shared/contracts';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { sessionKey, useUser } from '../../../app/session.tsx';
+import { sessionKey, useSessionClient, useUser } from '../../../app/session.tsx';
 import { api } from '../../../lib/api.ts';
 import { bookingKeys } from '../../booking/api.ts';
 import { roomKeys } from '../../rooms/api.ts';
@@ -53,11 +53,12 @@ export function useAdminUser(id: string, options: { enabled?: boolean } = {}) {
 /** People and their roles changed: lists, details and (for oneself) the session. */
 function useUsersChanged() {
   const qc = useQueryClient();
+  const sessionClient = useSessionClient();
   const me = useUser()?.id;
   return (user: AdminUser) => {
     qc.setQueryData(userKeys.detail(user.id), user);
     void qc.invalidateQueries({ queryKey: userKeys.all });
-    if (user.id === me) void qc.invalidateQueries({ queryKey: sessionKey });
+    if (user.id === me) void sessionClient.invalidateQueries({ queryKey: sessionKey });
   };
 }
 

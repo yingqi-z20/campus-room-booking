@@ -1,3 +1,4 @@
+import { hashPassword } from '../../apps/api/src/lib/password.ts';
 import { expect, expectNoOverflow, test } from '../support/test.ts';
 
 test.describe('sign-in', () => {
@@ -41,6 +42,52 @@ test.describe('sign-in', () => {
     // Signing in again keeps the profile from the identity provider.
     await signIn('demo.student1');
     await expect(page.getByRole('button', { name: '当前账号：演示 · 王同学' })).toBeVisible();
+  });
+
+  test('keeps a local sign-in when an earlier anonymous session refresh is pending', async ({
+    page,
+    db,
+  }) => {
+    const username = 'e2e.local';
+    const password = 'Local sign-in test password';
+    await db.rows(
+      `insert into users (id, username, name, source, password_hash)
+       values (uuidv7(), $1, '本地测试用户', 'local', $2) on conflict (username) do nothing`,
+      [username, await hashPassword(password)],
+    );
+    const release = Promise.withResolvers<void>();
+    try {
+      await page.goto('login');
+      await page.getByRole('button', { name: '应急管理员登录' }).click();
+      await page.locator('input[name="username"]').fill(username);
+      await page.locator('input[name="password"]').fill(password);
+
+      const sessionUrl = '**/api/v1/auth/session';
+      const captured = Promise.withResolvers<void>();
+      await page.route(
+        sessionUrl,
+        async (route) => {
+          const anonymous = await route.fetch();
+          captured.resolve();
+          await release.promise;
+          await route.fulfill({ response: anonymous });
+        },
+        { times: 1 },
+      );
+      const [refresh] = await Promise.all([
+        page.waitForRequest(sessionUrl),
+        page.evaluate(() => window.dispatchEvent(new Event('visibilitychange'))),
+      ]);
+      await captured.promise;
+      await page.getByRole('button', { name: '登录', exact: true }).click();
+      const account = page.getByRole('button', { name: '当前账号：本地测试用户' });
+      await expect(account).toBeVisible();
+      release.resolve();
+      expect(await refresh.response()).toBeNull();
+      await expect(account).toBeVisible();
+    } finally {
+      release.resolve();
+    }
   });
 
   test('switches the language and remembers it', async ({ page, signIn }) => {

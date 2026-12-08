@@ -57,6 +57,7 @@ export const common = defineMessages(
     },
     attachment: {
       download: '下载附件：{name}（{size}）',
+      unavailable: '此附件已不可用。',
     },
     pager: {
       summary_one: '共 {count} 条',
@@ -186,6 +187,7 @@ export const common = defineMessages(
     },
     attachment: {
       download: 'Download attachment: {name} ({size})',
+      unavailable: 'This attachment is no longer available.',
     },
     pager: {
       summary_one: '{count} item',

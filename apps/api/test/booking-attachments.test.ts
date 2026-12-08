@@ -237,6 +237,27 @@ describe('booking attachments', () => {
     await book(applicant.client, [session(room, '2026-12-10')], { attachmentId: fresh.id });
   });
 
+  it('leaves photos and another applicant’s file available during a rejected claim', async () => {
+    const db = t.ctx.db;
+    const applicant = await signIn(t);
+    const other = await staged(await signIn(t));
+    const photo = uuidv7();
+    await db.query(sql`
+      insert into files (id, kind, sha256, width, height, bytes, created_by)
+      values (${photo}, 'room_photo', 'x', 1, 1, 1, ${applicant.userId})`);
+
+    await db.tx(async (tx) => {
+      for (const id of [other.id, photo]) {
+        await expect(claimAttachment(tx, applicant.userId, id)).rejects.toMatchObject({
+          code: 'ATTACHMENT_EXPIRED',
+        });
+      }
+      const available = await db.query<{ id: string }>(sql`
+        select id from files where id in (${other.id}, ${photo}) for update skip locked`);
+      expect(available).toHaveLength(2);
+    });
+  });
+
   it('refuses empty, oversized and non-multipart uploads, and enforces a daily allowance', async () => {
     const user = await signIn(t);
     const empty = await stage(user, '');
@@ -260,6 +281,40 @@ describe('booking attachments', () => {
     });
     const files = await t.ctx.db.query(sql`select id from files where created_by = ${user.userId}`);
     expect(files).toEqual([]);
+  });
+
+  it('preserves the last upload when storing the file or registering it fails', async () => {
+    const user = await signIn(t);
+    const db = t.ctx.db;
+    await db.query(sql`
+      insert into rate_limits (key, window_start, count)
+      values (${`booking-attachment:${user.userId}`}, app_now(), ${BOOKING_ATTACHMENT_UPLOADS_PER_DAY - 1})`);
+    const uploads = t.ctx.config.uploads;
+    const dir = uploads.dir;
+    const blocked = join(dir, 'not-a-directory');
+    await writeFile(blocked, '');
+    try {
+      uploads.dir = blocked;
+      expect((await stage(user, 'agenda')).statusCode).toBe(500);
+    } finally {
+      uploads.dir = dir;
+    }
+
+    const folder = join(dir, 'attachments');
+    await mkdir(folder, { recursive: true });
+    const previous = new Set(await readdir(folder));
+    await db.query(
+      sql`alter table files add constraint test_reject_upload check (name <> 'reject.pdf')`,
+    );
+    try {
+      expect((await stage(user, 'agenda', 'reject.pdf')).statusCode).toBe(500);
+      expect(new Set(await readdir(folder))).toEqual(previous);
+    } finally {
+      await db.query(sql`alter table files drop constraint test_reject_upload`);
+    }
+
+    await staged(user);
+    expect(errorCode(await stage(user, 'another'))).toBe('ATTACHMENT_UPLOAD_LIMIT');
   });
 
   it('reserves the last daily upload once when two uploads pass the precheck', async () => {
@@ -306,6 +361,28 @@ describe('booking attachments', () => {
       `attachment; filename="____.pdf"; filename*=UTF-8''%E6%96%B9%22%25%5C.pdf`,
     );
   });
+
+  it.each(['2026-03-07T17:00:00Z', '2026-10-31T16:00:00Z'])(
+    'uses 24 elapsed hours for claims and cleanup across the clock change after %s',
+    async (start) => {
+      await t.tdb.setClock(start);
+      const user = await signIn(t);
+      const file = await staged(user);
+      const cutoff = Date.parse(start) + 24 * 3_600_000;
+      await t.tdb.setClock(new Date(cutoff));
+      await t.ctx.db.tx(async (tx) => {
+        await tx.query(sql`set local time zone 'America/New_York'`);
+        expect(await deleteUnclaimedAttachments(tx)).not.toContainEqual({ id: file.id });
+        await claimAttachment(tx, user.userId, file.id);
+
+        await t.tdb.setClock(new Date(cutoff + 1));
+        await expect(claimAttachment(tx, user.userId, file.id)).rejects.toMatchObject({
+          code: 'ATTACHMENT_EXPIRED',
+        });
+        expect(await deleteUnclaimedAttachments(tx)).toContainEqual({ id: file.id });
+      });
+    },
+  );
 
   it('cleanup removes files no submission claimed within a day, skipping one being claimed', async () => {
     const db = t.ctx.db;
