@@ -141,7 +141,8 @@ if (plan.token) {
 
 每次提交可以附一个任意格式的文件，补充用途以外的信息（活动方案、审批单等），同一批的所有场次共用。上传中可以取消，也可以放弃整批预约。替换文件失败或取消替换后，可以重新选文件、确认保留原附件或移除附件。提交后不能更改附件。
 
-- 网页在选好文件时就上传到 `POST /bookings/attachments`，得到文件 ID、清理后的文件名和大小。文件原样存为 `UPLOAD_DIR/attachments/<id>`，在 `files` 表登记为 `booking_attachment`。大小上限是 `UPLOAD_MAX_MB`，与照片共用每个进程的上传名额（见“评价”）。从首次上传起，每个账号在 24 小时的计数窗口内最多上传 24 个附件，超过返回 429 `ATTACHMENT_UPLOAD_LIMIT`；读取表单超过 120 秒返回 408 `UPLOAD_TIMEOUT`。
+- 网页在选好文件时就上传到 `POST /bookings/attachments`，得到文件 ID、清理后的文件名和大小。文件原样存为 `UPLOAD_DIR/attachments/<id>`，在 `files` 表登记为 `booking_attachment`。大小上限是 `UPLOAD_MAX_MB`，与照片共用每个进程的上传名额（见“评价”）。
+- 每个账号每 15 分钟最多尝试上传 8 次，超过返回 429 `RATE_LIMITED`。从首次成功暂存起，每个账号在 24 小时内最多暂存 24 个附件，超过返回 429 `ATTACHMENT_UPLOAD_LIMIT`。读取表单超过 120 秒返回 408 `UPLOAD_TIMEOUT`。中断和失败的上传只计入尝试次数。
 - 提交请求用 `attachmentId` 认领它。服务端在提交事务里按文件 ID、类型和上传人锁定本人的附件，再检查文件是否在过去 24 小时内上传且仍未被认领。不满足时整批不生效，返回 400 `ATTACHMENT_EXPIRED`，申请人可以重新上传或选择不附文件。`booking_batches.attachment_id` 有唯一约束，一个文件只属于一批。
 - 申请人和这些场次所在资源的管理者（与能看到用途的人相同）在预约详情里看到附件名和大小，从 `GET /bookings/:id/attachment` 下载。按场次授权：只管理其中一项资源的人只能通过那项资源的场次下载。响应一律为 `application/octet-stream`、`Content-Disposition: attachment`，并带 `Content-Security-Policy: default-src 'none'; sandbox` 和 `private, no-store`，浏览器不会在本站内打开它。
 - 没有被认领的附件一天后由清理任务删除。已认领的附件随预约保留，预约本身不会被删除。

@@ -1,5 +1,6 @@
 import type { Locale } from '@rooms/shared';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { IncomingMessage } from 'node:http';
 import { AppError } from '../lib/errors.ts';
 
 export interface SessionInfo {
@@ -48,7 +49,30 @@ export function actorOf(req: FastifyRequest): Actor {
   return { userId: auth.user.id, ip: req.ip, requestId: req.id, locale: req.locale };
 }
 
-/** Stop reading a rejected upload, then close the connection once the error has been sent. */
+/** Discard in-flight bytes after an early rejection so the browser can read its response. */
+export function discardRejectedUpload(raw: IncomingMessage, maxFileBytes: number): void {
+  if (raw.readableEnded || raw.destroyed) return;
+  raw.unpipe();
+  let remaining = maxFileBytes + 64 * 1024; // Allow room for multipart headers and boundaries.
+  const deadline = setTimeout(() => {
+    if (raw.complete) raw.resume();
+    else raw.destroy();
+  }, 2000).unref();
+  const discard = (chunk: Buffer) => {
+    remaining -= chunk.length;
+    if (remaining < 0 && !raw.complete) raw.pause();
+  };
+  const cleanup = () => {
+    clearTimeout(deadline);
+    raw.off('data', discard);
+  };
+  raw.once('end', cleanup);
+  raw.once('close', cleanup);
+  // Start consuming before sending the response, or Node will discard the body itself.
+  raw.on('data', discard).resume();
+}
+
+/** Disconnect an active multipart parser when its read fails or times out. */
 export function closeUnreadUpload(req: FastifyRequest, reply: FastifyReply): void {
   if (req.raw.readableEnded || req.raw.destroyed) return;
   req.raw.unpipe();

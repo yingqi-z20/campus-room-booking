@@ -11,6 +11,8 @@ import { withUploadSlot, type Upload } from '../files/uploads.ts';
 
 export const BOOKING_ATTACHMENT_UPLOADS_PER_DAY = 24;
 const DAY_MS = 86_400_000;
+const ATTEMPT_WINDOW_MS = 15 * 60_000;
+const MAX_ATTEMPTS_PER_WINDOW = 8;
 
 const uploadLimitError = () =>
   new AppError('ATTACHMENT_UPLOAD_LIMIT', { params: { max: BOOKING_ATTACHMENT_UPLOADS_PER_DAY } });
@@ -38,6 +40,13 @@ export async function stageBookingAttachment(
   if ((await rateCount(ctx.db, quotaKey, DAY_MS)) >= BOOKING_ATTACHMENT_UPLOADS_PER_DAY) {
     throw uploadLimitError();
   }
+  // Count starts across API processes, even if the upload disconnects before it is staged.
+  const attempts = await rateHit(
+    ctx.db,
+    `booking-attachment-attempt:${actor.userId}`,
+    ATTEMPT_WINDOW_MS,
+  );
+  if (attempts > MAX_ATTEMPTS_PER_WINDOW) throw new AppError('RATE_LIMITED');
   return withUploadSlot(actor.userId, async () => {
     const upload = await readUpload();
     if (upload.data.length === 0) throw new AppError('BAD_REQUEST');
@@ -52,8 +61,8 @@ export async function stageBookingAttachment(
       await ctx.db.tx(async (tx) => {
         awaitingCommit = false;
         // Another upload can take the last slot while this file is being written.
-        const attempts = await rateHit(tx, quotaKey, DAY_MS);
-        if (attempts > BOOKING_ATTACHMENT_UPLOADS_PER_DAY) throw uploadLimitError();
+        const staged = await rateHit(tx, quotaKey, DAY_MS);
+        if (staged > BOOKING_ATTACHMENT_UPLOADS_PER_DAY) throw uploadLimitError();
         await tx.query(sql`
           insert into files (id, kind, sha256, bytes, name, created_by)
           values (${id}, 'booking_attachment', ${hash}, ${bytes}, ${name}, ${actor.userId})`);

@@ -8,12 +8,15 @@ import type {
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { access, mkdir, readdir, utimes, writeFile } from 'node:fs/promises';
-import { request, type IncomingMessage } from 'node:http';
+import { IncomingMessage, request } from 'node:http';
+import { Socket } from 'node:net';
 import { dirname, join } from 'node:path';
 import { json } from 'node:stream/consumers';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql, Tx } from '../src/db/client.ts';
 import { contentDisposition } from '../src/http/download.ts';
+import { discardRejectedUpload } from '../src/http/request.ts';
+import { AppError } from '../src/lib/errors.ts';
 import { uuidv7 } from '../src/lib/ids.ts';
 import {
   BOOKING_ATTACHMENT_UPLOADS_PER_DAY,
@@ -25,6 +28,7 @@ import {
   removeAttachment,
   storeAttachment,
 } from '../src/modules/files/attachments.ts';
+import * as uploads from '../src/modules/files/uploads.ts';
 import {
   cleanup,
   deleteUnclaimedAttachments,
@@ -292,7 +296,7 @@ describe('booking attachments', () => {
     });
   });
 
-  it('closes an upload rejected by the CSRF check before multipart parsing', async () => {
+  it('keeps the connection available when CSRF rejects a completed upload body', async () => {
     const form = multipart('text/plain', Buffer.from('agenda'));
     const res = await w.school.client.post(`${API}/bookings/attachments`, form.payload, {
       ...form.headers,
@@ -301,8 +305,24 @@ describe('booking attachments', () => {
     });
     expect(res.statusCode).toBe(403);
     expect(errorCode(res)).toBe('CSRF_FAILED');
-    expect(res.headers.connection).toBe('close');
-    expect(res.raw.req.destroyed).toBe(true);
+    expect(res.headers.connection).not.toBe('close');
+  });
+
+  it('bounds discarded bytes and releases an unfinished rejected request after a grace period', async () => {
+    const raw = new IncomingMessage(new Socket());
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      discardRejectedUpload(raw, 1024);
+      raw.push(Buffer.alloc(96 * 1024));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(raw.isPaused()).toBe(true);
+      expect(raw.destroyed).toBe(false);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(raw.destroyed).toBe(true);
+    } finally {
+      raw.destroy();
+      vi.useRealTimers();
+    }
   });
 
   it('refuses empty, oversized and non-multipart uploads, and enforces a daily allowance', async () => {
@@ -322,9 +342,10 @@ describe('booking attachments', () => {
     // Send just the headers of an oversized upload. The error and socket close must arrive
     // while the client is still holding the entire body.
     const origin = await t.app.listen({ host: '127.0.0.1', port: 0 });
+    const deadline = AbortSignal.timeout(5000);
     const upload = request(new URL(`${API}/bookings/attachments`, origin), {
       method: 'POST',
-      signal: AbortSignal.timeout(5000),
+      signal: deadline,
       headers: {
         origin: TEST_ORIGIN,
         cookie: [...user.client.jar].map(([k, v]) => `${k}=${v}`).join('; '),
@@ -340,7 +361,6 @@ describe('booking attachments', () => {
       const [limited] = (await response) as [IncomingMessage];
       const closed = once(limited.socket, 'close');
       expect(limited.statusCode).toBe(429);
-      expect(limited.headers.connection).toBe('close');
       expect(await json(limited)).toMatchObject({
         error: {
           code: 'ATTACHMENT_UPLOAD_LIMIT',
@@ -348,11 +368,41 @@ describe('booking attachments', () => {
         },
       });
       await closed;
+      expect(deadline.aborted).toBe(false);
     } finally {
       upload.destroy();
     }
     const files = await t.ctx.db.query(sql`select id from files where created_by = ${user.userId}`);
     expect(files).toEqual([]);
+  });
+
+  it('limits attachment starts per account and counts only staged files against the day', async () => {
+    const user = await signIn(t);
+    const attemptKey = `booking-attachment-attempt:${user.userId}`;
+    const dailyKey = `booking-attachment:${user.userId}`;
+    await t.ctx.db.query(sql`
+      insert into rate_limits (key, window_start, count) values (${attemptKey}, app_now(), 7)`);
+
+    const reader = vi
+      .spyOn(uploads, 'uploadedFile')
+      .mockRejectedValueOnce(new AppError('UPLOAD_TIMEOUT'));
+    try {
+      expect(errorCode(await stage(user, 'agenda'))).toBe('UPLOAD_TIMEOUT');
+      expect(errorCode(await stage(user, 'agenda'))).toBe('RATE_LIMITED');
+      expect(reader).toHaveBeenCalledOnce();
+    } finally {
+      reader.mockRestore();
+    }
+    expect(
+      await t.ctx.db.one(sql`select count from rate_limits where key = ${dailyKey}`),
+    ).toBeUndefined();
+    await staged(await signIn(t));
+
+    await t.tdb.setClock(new Date(Date.parse(NOW) + 16 * 60_000));
+    await staged(user);
+    expect(await t.ctx.db.one(sql`select count from rate_limits where key = ${dailyKey}`)).toEqual({
+      count: 1,
+    });
   });
 
   it('preserves the last upload when storing the file or registering it fails', async () => {

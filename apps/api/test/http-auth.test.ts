@@ -465,7 +465,7 @@ describe('deployment switches', () => {
       expect(limited.statusCode).toBe(429);
       expect(errorCode(limited)).toBe('RATE_LIMITED');
       expect(limited.headers['retry-after']).toBeTruthy();
-      expect(limited.headers.connection).toBe('close');
+      expect(limited.headers.connection).not.toBe('close');
     } finally {
       await other.close();
     }

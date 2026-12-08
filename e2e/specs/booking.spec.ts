@@ -239,11 +239,15 @@ test('waits for the fresh token when another tab opens during an upload retry', 
     { times: 1 },
   );
   try {
+    const rejected = page.waitForResponse(
+      (res) => res.url().endsWith('/bookings/attachments') && res.status() === 403,
+    );
     await page.getByLabel('附件', { exact: true }).setInputFiles({
       name: '课表.txt',
       mimeType: 'text/plain',
-      buffer: Buffer.from('课表'),
+      buffer: Buffer.alloc(9 * 1024 * 1024, 'a'),
     });
+    expect(await (await rejected).json()).toMatchObject({ error: { code: 'CSRF_FAILED' } });
     await refreshing.promise;
     const other = await context.newPage();
     await other.goto('book');
@@ -305,6 +309,7 @@ test('books from the week calendar; the manager approves one and rejects the oth
   await chooser.setFiles({ name: '活动方案.pdf', mimeType: 'application/pdf', buffer: plan });
   await expect(page.getByRole('button', { name: '移除附件 活动方案.pdf' })).toBeVisible();
   await expect(page.getByRole('button', { name: '更换附件', exact: true })).toBeEnabled();
+  await snap(page, 'booking-attachment-form', { fullPage: false });
   const replacement = { name: '新议程.txt', mimeType: 'text/plain', buffer: Buffer.from('新议程') };
   await attachmentInput.setInputFiles(empty);
   await expect(confirm).toBeDisabled();
@@ -388,6 +393,7 @@ test('books from the week calendar; the manager approves one and rejects the oth
   ]);
   expect(download.suggestedFilename()).toBe('活动方案.pdf');
   expect(await readFile(await download.path())).toEqual(plan);
+  await snap(manager, 'booking-attachment-download', { fullPage: false });
   await manager.route(
     '**/api/v1/bookings/*/attachment',
     (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not Found' }),
