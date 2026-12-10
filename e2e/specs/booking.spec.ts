@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { formatDay } from '../../packages/shared/src/i18n/index.ts';
 import { addDays, zhShortDay } from '../support/db.ts';
 import { expect, expectNoOverflow, expectToast, snap, test } from '../support/test.ts';
 
@@ -266,8 +267,8 @@ test('books from the week calendar; the manager approves one and rejects the oth
   phone,
 }) => {
   const room = await db.room('KJ-402');
-  // Two weeks ahead, past the demo bookings: Tuesday and Wednesday afternoon.
-  const monday = addDays(today, 14);
+  // Start past the demo bookings. A retry shares the database with the previous attempt.
+  const monday = addDays(today, 14 + 7 * test.info().retry);
   const tuesday = addDays(monday, 1);
   const wednesday = addDays(monday, 2);
 
@@ -334,10 +335,13 @@ test('books from the week calendar; the manager approves one and rejects the oth
 
   await expect(page).toHaveURL(/\/me\/bookings/);
   await expect(page.getByText('预约已提交，请在这里跟踪各场次的审批进度。')).toBeVisible();
+  // My bookings spells out the year for sessions after New Year.
   const row = (day: string) =>
     page
       .getByRole('listitem')
-      .filter({ hasText: zhShortDay(day) })
+      .filter({
+        hasText: day.slice(0, 4) === today.slice(0, 4) ? zhShortDay(day) : formatDay(day, 'zh-CN'),
+      })
       .filter({ hasText: room.code });
   await expect(row(tuesday)).toContainText('待审批');
   await expect(row(wednesday)).toContainText('待审批');
@@ -386,11 +390,13 @@ test('books from the week calendar; the manager approves one and rejects the oth
   await manager.goto('admin/approvals');
   await expect(manager.getByRole('heading', { level: 1, name: '待审批' })).toBeVisible();
   const label = (day: string) => `${room.code} ${zhShortDay(day)} 13:30–15:10 演示 · 陈同学`;
+  const approve = manager.getByRole('button', { name: `批准 ${label(tuesday)}` });
   // The managers can download what the applicant attached, never opened in the site.
-  const [download] = await Promise.all([
-    manager.waitForEvent('download'),
-    manager.getByRole('link', { name: attachment }).first().click(),
-  ]);
+  const managerFile = manager
+    .getByRole('listitem')
+    .filter({ has: approve })
+    .getByRole('link', { name: attachment });
+  const [download] = await Promise.all([manager.waitForEvent('download'), managerFile.click()]);
   expect(download.suggestedFilename()).toBe('活动方案.pdf');
   expect(await readFile(await download.path())).toEqual(plan);
   await snap(manager, 'booking-attachment-download', { fullPage: false });
@@ -399,17 +405,17 @@ test('books from the week calendar; the manager approves one and rejects the oth
     (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not Found' }),
     { times: 1 },
   );
-  await manager.getByRole('link', { name: attachment }).first().click();
+  await managerFile.click();
   await expectToast(manager, '此附件已不可用。');
   // Approving one request needs no confirmation; rejecting asks for an optional reason.
-  await manager.getByRole('button', { name: `批准 ${label(tuesday)}` }).click();
+  await approve.click();
   await expectToast(manager, '已批准 1 个申请');
   await manager.getByRole('button', { name: `驳回 ${label(wednesday)}` }).click();
   const dialog = manager.getByRole('alertdialog');
   await dialog.getByLabel('驳回理由（选填）').fill('当天有学院活动');
   await dialog.getByRole('button', { name: '驳回' }).click();
   await expectToast(manager, '已驳回 1 个申请');
-  await expect(manager.getByRole('button', { name: `批准 ${label(tuesday)}` })).toHaveCount(0);
+  await expect(approve).toHaveCount(0);
   await expectNoOverflow(manager);
   await snap(manager, 'approvals');
 
@@ -420,9 +426,11 @@ test('books from the week calendar; the manager approves one and rejects the oth
   await expect(bell).toBeVisible();
   await bell.click();
   await expect(page.getByRole('heading', { level: 1, name: '站内通知' })).toBeVisible();
-  await expect(page.getByText('预约已批准').first()).toBeVisible();
-  await expect(page.getByText('预约未通过')).toBeVisible();
-  await expect(page.getByText('当天有学院活动')).toBeVisible();
+  const notice = (day: string) =>
+    page.getByRole('listitem').filter({ hasText: formatDay(day, 'zh-CN') });
+  await expect(notice(tuesday).getByText('预约已批准')).toBeVisible();
+  await expect(notice(wednesday).getByText('预约未通过')).toBeVisible();
+  await expect(notice(wednesday).getByText('当天有学院活动')).toBeVisible();
   await expectNoOverflow(page);
   await snap(page, 'notifications');
 

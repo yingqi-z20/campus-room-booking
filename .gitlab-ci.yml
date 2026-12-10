@@ -50,6 +50,9 @@ e2e:
   extends: .pnpm
   stage: e2e
   image: ${REGISTRY}/node:24
+  variables:
+    # Linux Chromium 在 C 区域设置下会把中文附件名回退为 download。
+    LC_ALL: C.UTF-8
   rules:
     - if: $CI_COMMIT_TAG
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
