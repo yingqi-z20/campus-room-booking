@@ -3,7 +3,7 @@ import { sql } from '../../db/client.ts';
 import { uuidv7 } from '../../lib/ids.ts';
 import { audit } from '../audit/audit.ts';
 import { notify } from '../notifications/notify.ts';
-import { closeBookings, outcomeEvents } from './engine.ts';
+import { closePending, outcomeEvents } from './engine.ts';
 
 /**
  * Requests still pending when their session starts can no longer be approved (approval
@@ -33,7 +33,7 @@ export async function expirePending(
           select id from bookings
           where id = any(${sql.param(due.map((d) => d.id))}::uuid[])
             and status = 'pending' and starts_at <= ${now}`);
-        const closed = await closeBookings(
+        const closed = await closePending(
           tx,
           live.map((b) => ({ id: b.id, status: 'expired', reason: 'expired', note: null })),
           null,

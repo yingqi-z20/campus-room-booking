@@ -12,6 +12,7 @@ import {
 } from '@rooms/shared/contracts';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef } from 'react';
+import { sessionKey, useSessionClient, useUser } from '../../app/session.tsx';
 import { api, isApiError } from '../../lib/api.ts';
 import { bookingKeys } from '../booking/api.ts';
 import { notificationKeys } from '../notifications/api.ts';
@@ -64,13 +65,36 @@ function useRefresh() {
     void qc.invalidateQueries({ queryKey: bookingKeys.all });
     void qc.invalidateQueries({ queryKey: roomKeys.all });
     void qc.invalidateQueries({ queryKey: notificationKeys.all });
-    void qc.invalidateQueries({ queryKey: mineKeys.attendance });
   };
 }
 
-/** Cancels bookings that have not started; each id succeeds or fails on its own. */
-export function useCancelBookings() {
+/** The restriction banner uses the session cache, separate from My bookings. */
+export function useMyAttendanceChanged() {
+  const qc = useQueryClient();
+  const sessionClient = useSessionClient();
+  const restrictedUntil = useUser()?.restrictedUntil;
+  return ({ mayRestrict = false } = {}) => {
+    void qc.invalidateQueries({ queryKey: mineKeys.attendance });
+    // A pending refresh (e.g. after a preceding restriction) may still return the old state.
+    if (mayRestrict || restrictedUntil || sessionClient.isFetching({ queryKey: sessionKey })) {
+      void sessionClient.invalidateQueries({ queryKey: sessionKey });
+    }
+  };
+}
+
+function useRefreshAttendance() {
   const refresh = useRefresh();
+  const changed = useMyAttendanceChanged();
+  return (result: ItemResults | BookingOut) => {
+    refresh();
+    // Checking in or withdrawing can lift an existing restriction, never add one.
+    if (!('succeeded' in result) || result.succeeded > 0) changed();
+  };
+}
+
+/** Cancels sessions before their start and check-in. Each succeeds or fails on its own. */
+export function useCancelBookings() {
+  const refresh = useRefreshAttendance();
   return useMutation({
     mutationFn: (ids: readonly string[]) => api.post<ItemResults>('/bookings/cancel', { ids }),
     onSuccess: refresh,
@@ -79,7 +103,7 @@ export function useCancelBookings() {
 
 /** Check-in from the room's QR code: the server finds the booking whose window is open. */
 export function useRoomCheckin() {
-  const refresh = useRefresh();
+  const refresh = useRefreshAttendance();
   return useMutation({
     mutationFn: (body: { roomId: string; token: string }) => api.post<BookingOut>('/checkin', body),
     meta: { quietErrors: true },
@@ -88,7 +112,7 @@ export function useRoomCheckin() {
 }
 
 export function useCheckIn(success: string) {
-  const refresh = useRefresh();
+  const refresh = useRefreshAttendance();
   return useMutation({
     mutationFn: (id: string) => api.post<BookingOut>(`/bookings/${id}/checkin`, {}),
     meta: { success },

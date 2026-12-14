@@ -1,7 +1,7 @@
 # 校园资源预约系统 · GitLab CI
 #
-# 每次推送：格式、lint、类型检查、单元与集成测试（Node 24 和 26，各配一个 PostgreSQL 18）。
-# 默认分支和标签：另跑端到端测试（Chromium，桌面与手机两套）。构建、推送镜像到本项目容器镜像库的
+# 每次推送：格式、文档、lint、类型检查、单元与集成测试（Node 24 和 26，各配一个 PostgreSQL 18）。
+# 默认分支和标签自动跑端到端测试（Chromium，桌面与手机两套），其他分支可手动运行。构建、推送镜像到本项目容器镜像库的
 # build-image 任务默认不跑，需要时在流水线里手动运行（标签为 Git 标签名，或提交的短哈希；
 # 默认分支另打 latest）。
 #
@@ -42,6 +42,7 @@ check:
       alias: postgres
   script:
     - pnpm format:check
+    - pnpm docs:check
     - pnpm lint
     - pnpm typecheck
     - pnpm test

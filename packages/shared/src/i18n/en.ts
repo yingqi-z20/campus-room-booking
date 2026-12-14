@@ -55,7 +55,8 @@ export const en: Messages = {
     NO_BOOKABLE_ROWS: 'There are no sessions to submit.',
     CONFLICTS_UNRESOLVED:
       'Some sessions cannot be booked. Fix them, or choose to submit only the available ones.',
-    NOT_CANCELLABLE: 'This booking has started or was already processed and cannot be cancelled.',
+    NOT_CANCELLABLE:
+      'You cannot cancel after check-in, after the start time or once the booking is closed.',
     REASON_REQUIRED: 'Please enter a reason.',
     REVIEW_NOT_ALLOWED: 'You can review a session after it ends, if it was used.',
     REVIEW_EXISTS: 'You have already reviewed this session.',
@@ -150,7 +151,7 @@ export const en: Messages = {
     },
     restriction_lifted: {
       title: 'Restriction lifted',
-      body: 'Your booking restriction has been lifted.',
+      body: 'This restriction has been lifted. Any other restrictions remain in effect until they expire or are lifted.',
     },
   },
   restrictionReasons: {

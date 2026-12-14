@@ -10,11 +10,11 @@ import type { AppContext } from '../../context.ts';
 import { sql, type Queryable } from '../../db/client.ts';
 import type { Actor } from '../../http/request.ts';
 import { AppError } from '../../lib/errors.ts';
-import { sha256Hex, uuidv7 } from '../../lib/ids.ts';
+import { uuidv7 } from '../../lib/ids.ts';
 import { loadAccess, recheckSchoolAdmin, requireSchoolAdmin } from '../access/access.ts';
 import { audit } from '../audit/audit.ts';
 import { issue, readSheet, resolveNamed, type Named, type Sheet } from './sheet.ts';
-import { counts, type Planned } from './plan.ts';
+import { counts, planToken, type Planned } from './plan.ts';
 
 type Column = 'username' | 'name' | 'email' | 'phone' | 'department';
 
@@ -119,20 +119,13 @@ async function planUsers(q: Queryable, sheet: Sheet<Column>): Promise<Planned<Us
       changes,
     };
     const action = !current ? 'create' : changes.length > 0 ? 'update' : 'unchanged';
-    return { line: row.line, key: v.username, action, changes, issues, op } as const;
+    return { line: row.line, key: v.username, action, changes, issues, current, op } as const;
   });
 
   const ops = rows.flatMap((r) => (r.op && r.action !== 'unchanged' ? [r.op] : []));
-  const token = sha256Hex(
-    JSON.stringify([
-      'users',
-      rows.map((r) => [r.line, r.action, r.changes]),
-      ops.map((o) => [o.id, o.username, o.name, o.email, o.phone, o.department_id]),
-    ]),
-  );
   const preview: ImportPreview = {
     kind: 'users',
-    token: sheet.problems.length === 0 && rows.every((r) => r.action !== 'error') ? token : null,
+    token: sheet.problems.length === 0 ? planToken('users', rows) : null,
     columns: sheet.columns,
     ignored: sheet.ignored,
     problems: sheet.problems,

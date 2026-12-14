@@ -119,7 +119,7 @@ export const booking = defineMessages(
       attendeesInvalid: '请填写 1 到 100000 之间的整数',
       purpose: '预约用途',
       purposePlaceholder: '例如：课题组周会',
-      purposeHint: '资源管理员审批时可见，最多 200 字。',
+      purposeHint: '最多 200 字。本批各项资源的管理者都能看到用途。',
       attachment: '附件',
       attachmentChoose: '添加附件',
       attachmentReplace: '更换附件',
@@ -128,7 +128,8 @@ export const booking = defineMessages(
       attachmentSkip: '不附文件',
       attachmentIncomplete: '上次选择的文件未完成上传。',
       attachmentRemove: '移除附件 {name}',
-      attachmentHint: '选填，任意格式，不超过 {size}。资源管理员审批时可下载；提交后不能更改。',
+      attachmentHint:
+        '可选一个文件，任意格式，不超过 {size}。选中即上传，同批场次共用。提交后你和各项资源的管理者都能下载，自动批准的场次也一样。附件随预约长期保留，不能更改。材料需分开提供时，请分批提交。',
       attachmentEmpty: '这个文件是空的，请换一个文件。',
       attachmentTooLarge: '文件超过 {size}，请压缩或换一个文件。',
     },
@@ -276,7 +277,8 @@ export const booking = defineMessages(
       attendeesInvalid: 'Enter a whole number from 1 to 100000',
       purpose: 'Purpose',
       purposePlaceholder: 'e.g. Weekly group meeting',
-      purposeHint: 'Shown to the resource managers who approve it; up to 200 characters.',
+      purposeHint:
+        'Up to 200 characters. Managers of every resource in this batch can see the purpose.',
       attachment: 'Attachment',
       attachmentChoose: 'Add attachment',
       attachmentReplace: 'Replace attachment',
@@ -286,7 +288,7 @@ export const booking = defineMessages(
       attachmentIncomplete: 'The last file you selected did not finish uploading.',
       attachmentRemove: 'Remove attachment {name}',
       attachmentHint:
-        'Optional; any format, up to {size}. The resource managers who approve it can download it; it cannot be changed after you submit.',
+        'Optional. One file in any format, up to {size}. Selecting it starts the upload. All sessions share the file. You and the managers of each resource can download it, even for automatic approvals. The file stays with the booking and cannot be changed after submission. Use separate batches for different recipients.',
       attachmentEmpty: 'This file is empty. Choose another one.',
       attachmentTooLarge: 'The file is larger than {size}. Compress it or choose another one.',
     },

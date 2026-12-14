@@ -18,7 +18,11 @@ afterAll(async () => {
   await t.close();
 });
 
-function runNode(args: string[], stdin = ''): Promise<{ code: number; out: string; err: string }> {
+function runNode(
+  args: string[],
+  stdin = '',
+  overrides: NodeJS.ProcessEnv = {},
+): Promise<{ code: number; out: string; err: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, {
       cwd: API_DIR,
@@ -33,6 +37,7 @@ function runNode(args: string[], stdin = ''): Promise<{ code: number; out: strin
         APP_BASE_URL: `${TEST_ORIGIN}/rooms`,
         DATABASE_URL: t.tdb.url,
         CAMPUS_TZ: TEST_CAMPUS_TZ,
+        ...overrides,
       },
     });
     let out = '';
@@ -91,6 +96,15 @@ describe('local administrators', () => {
 });
 
 describe('command line', () => {
+  it('exits with EX_CONFIG for a malformed site URL before migration', async () => {
+    const res = await runNode(['src/cli.ts', 'migrate'], '', {
+      NODE_ENV: 'production',
+      APP_BASE_URL: 'rooms.example.edu',
+    });
+    expect(res.code, res.err).toBe(78);
+    expect(res.err).toMatch(/Invalid configuration:[\s\S]*APP_BASE_URL/);
+  });
+
   it('migrates idempotently', async () => {
     const res = await runCli(['migrate']);
     expect(res.code, res.err).toBe(0);

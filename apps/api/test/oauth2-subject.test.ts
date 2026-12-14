@@ -34,6 +34,22 @@ const callbackUrl = config.callbackUrl;
 
 afterEach(() => vi.restoreAllMocks());
 
+it.each([
+  { SSO_AUTHORIZATION_ENDPOINT: 'https://gitlab.test/other/authorize' },
+  { SSO_TOKEN_ENDPOINT: 'https://gitlab.test/other/token' },
+  { SSO_USERINFO_ENDPOINT: 'https://gitlab.test/other/user' },
+  { SSO_CLAIM_USERNAME: 'student_id' },
+  { SSO_CLAIM_SUBJECT: 'student_id' },
+  { SSO_OAUTH2_SUBJECT_TYPE: 'string' },
+])('isolates OAuth2 cookies even for a same-origin configuration change (%j)', (change) => {
+  const first = new SsoClient(oauth2Config(), logger);
+  const next = new SsoClient(oauth2Config(change), logger);
+  expect(first.provider).toBe(next.provider);
+  for (const kind of ['login', 'session'] as const) {
+    expect(first.cookieHash(kind, 'test')).not.toBe(next.cookieHash(kind, 'test'));
+  }
+});
+
 async function complete(client: SsoClient, userinfo: string) {
   vi.spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(Response.json({ access_token: 'test', token_type: 'Bearer' }))

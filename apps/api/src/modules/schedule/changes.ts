@@ -274,7 +274,7 @@ export async function applyScheduleChange(
           reason: 'schedule_changed',
           note: input.note,
         }));
-      const changed = await closeBookings(tx, closings, actor.userId);
+      const { changed, events } = await closeBookings(tx, closings, actor);
       const impact: Impact = {
         rejected: changed.filter((b) => b.status === 'rejected').length,
         revoked: changed.filter((b) => b.status === 'revoked').length,
@@ -303,12 +303,10 @@ export async function applyScheduleChange(
           };
         }),
       );
-      await notify(
-        tx,
-        { mail: ctx.config.mail.enabled },
-        uuidv7(),
-        outcomeEvents(changed, input.note),
-      );
+      await notify(tx, { mail: ctx.config.mail.enabled }, uuidv7(), [
+        ...outcomeEvents(changed, input.note),
+        ...events,
+      ]);
       // Closing the affected bookings and queueing e-mail may have waited for other locks.
       await recheckRoomAccess(tx, actor.userId, ids, 'edit');
       return impact;

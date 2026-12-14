@@ -56,6 +56,8 @@ export async function ssoLogin(
   profile: SsoProfile,
   meta: ClientMeta,
 ): Promise<{ userId: string; session: CreatedSession }> {
+  const sso = ctx.sso;
+  if (!sso || sso.provider !== profile.provider) throw new AppError('SSO_STATE_INVALID');
   return ctx.db.tx(async (tx) => {
     let user = await tx.one<{ id: string; enabled: boolean; username: string }>(sql`
       select u.id, u.enabled, u.username from user_identities i join users u on u.id = i.user_id
@@ -109,6 +111,7 @@ export async function ssoLogin(
     const session = await createSession(tx, {
       userId: user.id,
       method: 'sso',
+      sso,
       idToken: profile.idToken,
       ip: meta.ip,
       userAgent: meta.userAgent,

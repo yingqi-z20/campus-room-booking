@@ -22,6 +22,7 @@ import {
 import { audit } from '../audit/audit.ts';
 import { destroyUserSessions } from '../auth/sessions.ts';
 import { closeBookings } from '../bookings/engine.ts';
+import { notify } from '../notifications/notify.ts';
 
 interface Row {
   id: string;
@@ -226,7 +227,7 @@ export async function updateUser(
       const upcoming = await tx.query<{ id: string }>(sql`
         select id from bookings
         where user_id = ${id} and status in ('pending', 'approved') and starts_at > app_now()`);
-      const changed = await closeBookings(
+      const { changed, events } = await closeBookings(
         tx,
         upcoming.map((b) => ({
           id: b.id,
@@ -234,8 +235,9 @@ export async function updateUser(
           reason: 'account_disabled',
           note: null,
         })),
-        actor.userId,
+        actor,
       );
+      await notify(tx, { mail: ctx.config.mail.enabled }, uuidv7(), events);
       count = changed.length;
       if (changed.length > 0) {
         await audit(

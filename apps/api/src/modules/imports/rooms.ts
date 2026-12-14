@@ -11,7 +11,7 @@ import type { AppContext } from '../../context.ts';
 import { sql, type Queryable } from '../../db/client.ts';
 import type { Actor } from '../../http/request.ts';
 import { AppError } from '../../lib/errors.ts';
-import { randomToken, sha256Hex, uuidv7 } from '../../lib/ids.ts';
+import { randomToken, uuidv7 } from '../../lib/ids.ts';
 import {
   assertAdministers,
   canAdministerDepartment,
@@ -23,7 +23,7 @@ import { audit } from '../audit/audit.ts';
 import { keyedRoomCodes, roomCodeKey } from '../rooms/codes.ts';
 import { campusToday, currentAssignments } from '../rooms/service.ts';
 import { loadSettings } from '../settings/service.ts';
-import { counts, type Planned } from './plan.ts';
+import { counts, planToken, type Planned } from './plan.ts';
 import { issue, readSheet, resolveNamed, type Named, type Sheet } from './sheet.ts';
 
 type Column =
@@ -313,33 +313,13 @@ async function planRooms(
       changes,
     };
     const action = !current ? 'create' : changes.length > 0 ? 'update' : 'unchanged';
-    return { line: row.line, key: v.code, action, changes, issues, op } as const;
+    return { line: row.line, key: v.code, action, changes, issues, current, op } as const;
   });
 
   const ops = rows.flatMap((r) => (r.op && r.action !== 'unchanged' ? [r.op] : []));
-  const token = sha256Hex(
-    JSON.stringify([
-      'rooms',
-      rows.map((r) => [r.line, r.action, r.changes]),
-      ops.map((o) => [
-        o.id,
-        o.code,
-        o.name,
-        o.name_en,
-        o.campus_id,
-        o.building_id,
-        o.department_id,
-        o.floor,
-        o.capacity,
-        o.description,
-        o.tag_ids,
-        o.template_id,
-      ]),
-    ]),
-  );
   const preview: ImportPreview = {
     kind: 'rooms',
-    token: sheet.problems.length === 0 && rows.every((r) => r.action !== 'error') ? token : null,
+    token: sheet.problems.length === 0 ? planToken('rooms', rows) : null,
     columns: sheet.columns,
     ignored: sheet.ignored,
     problems: sheet.problems,

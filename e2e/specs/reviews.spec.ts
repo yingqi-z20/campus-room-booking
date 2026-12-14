@@ -38,6 +38,9 @@ test('previews, retries, publishes and edits review photos', async ({ page, sign
   await page.goto('me/bookings?when=past');
   await page.getByRole('button', { name: '评价', exact: true }).first().click();
   const editor = editorOf(page);
+  await expect(editor.getByRole('textbox')).toHaveAccessibleDescription(
+    /公开评价不署名.*管理者能看到你的姓名和账号/,
+  );
   const body = '白板、座位和投影都方便使用。';
   const choose = editor.locator('input[type=file]');
   const files = await reviewFiles(page);

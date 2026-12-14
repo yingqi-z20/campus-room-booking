@@ -399,6 +399,34 @@ describe('permissions and rooms changing while a change waits', () => {
     }
   }
 
+  it('keeps a checked-in booking that starts while room deactivation waits for it', async () => {
+    const room = await w.room({ checkin: { mode: 'app' } });
+    const applicant = await signIn(t);
+    const [booking] = (
+      await book(applicant.client, [{ roomId: room, day: '2026-12-18', start: 480, end: 570 }])
+    ).bookingIds as [string];
+    expect((await decide(w.school.client, 'approve', [booking])).succeeded).toBe(1);
+    await t.tdb.setClock('2026-12-17T23:59:59Z');
+    expect((await applicant.client.post(`${API}/bookings/${booking}/checkin`, {})).statusCode).toBe(
+      200,
+    );
+
+    const path = `${API}/admin/rooms/${room}`;
+    const current = (await w.school.client.get(path)).json<AdminRoomDetail>();
+    const result = await whileHeld(
+      (holder) =>
+        holder.query('select id from bookings where id = $1 for no key update', [booking]),
+      () =>
+        w.school.client.put(path, editOf(current, { enabled: false, approvedPolicy: 'revoke' })),
+      () => t.tdb.setClock('2026-12-18T00:00:00Z'),
+    );
+    expect(result.statusCode, result.body).toBe(200);
+    expect(result.json()).toMatchObject({ impact: { revoked: 0 } });
+    expect(
+      await t.ctx.db.one(sql`select status, attendance from bookings where id = ${booking}`),
+    ).toEqual({ status: 'approved', attendance: 'checked_in' });
+  });
+
   /** Holds a booking, as a check-in would, while every role of `userId` is taken away. */
   const revokingRoles = (bookingId: string, userId: string) => async (holder: PoolClient) => {
     await holder.query('select id from bookings where id = $1 for no key update', [bookingId]);

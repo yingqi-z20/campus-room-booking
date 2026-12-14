@@ -1,7 +1,14 @@
 import { readFile } from 'node:fs/promises';
 import { formatDay } from '../../packages/shared/src/i18n/index.ts';
 import { addDays, zhShortDay } from '../support/db.ts';
-import { expect, expectNoOverflow, expectToast, snap, test } from '../support/test.ts';
+import {
+  expect,
+  expectNoOverflow,
+  expectToast,
+  signOutThroughSso,
+  snap,
+  test,
+} from '../support/test.ts';
 
 test('keeps the booking draft while its attachment finishes on another page', async ({
   page,
@@ -148,9 +155,8 @@ test('clears the open booking form when another account signs in on a second tab
   await page.route(session, (route) => route.fulfill({ status: 503 }));
   await Promise.all([
     page.waitForResponse((res) => res.url().endsWith('/auth/session') && res.status() === 503),
-    other.getByRole('menuitem', { name: '退出登录' }).click(),
+    signOutThroughSso(other),
   ]);
-  await expect(other).toHaveURL(/\/rooms\/login/);
   await expect(page).toHaveURL(/\/rooms\/login/);
   await expect(purpose).toHaveCount(0);
   await page.unroute(session);
@@ -193,13 +199,12 @@ test('clears a saved draft when another tab signs out during the first session r
     await opening.reload();
     await received.promise;
     await page.getByRole('button', { name: /^当前账号/ }).click();
-    await page.getByRole('menuitem', { name: '退出登录' }).click();
+    await signOutThroughSso(page);
     await expect(opening).toHaveURL(/\/rooms\/login/);
   } finally {
     release.resolve();
   }
   // The same user would recover an uncleared draft on their next sign-in.
-  await expect(page).toHaveURL(/\/rooms\/login/);
   await signIn('demo.student2');
   await expect(purpose).toHaveValue('');
   await opening.reload();
@@ -293,6 +298,9 @@ test('books from the week calendar; the manager approves one and rejects the oth
   await page.getByRole('button', { name: '逐场预览' }).click();
   await expect(page.getByText('共 2 场：0 场立即生效，2 场需审批，0 场不可预约')).toBeVisible();
   await page.getByLabel('预约用途').fill('课题组周会');
+  await expect(
+    page.getByRole('button', { name: '添加附件', exact: true }),
+  ).toHaveAccessibleDescription(/同批场次共用.*各项资源的管理者都能下载.*自动批准.*长期保留/);
   const attachmentInput = page.getByLabel('附件', { exact: true });
   const confirm = page.getByRole('button', { name: '确认提交' });
   const empty = { name: '空文件.txt', mimeType: 'text/plain', buffer: Buffer.alloc(0) };

@@ -2,9 +2,9 @@ import type { IdpConfig } from '@rooms/dev-idp/config';
 import { createIdp, type Idp } from '@rooms/dev-idp/server';
 import type { LogoutResponse, SessionResponse } from '@rooms/shared/contracts';
 import type { z } from 'zod';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from '../src/db/client.ts';
-import { uuidv7 } from '../src/lib/ids.ts';
+import { sha256Hex, uuidv7 } from '../src/lib/ids.ts';
 import { ssoLogin, type ClientMeta } from '../src/modules/auth/service.ts';
 import {
   API,
@@ -89,6 +89,13 @@ async function session(c: Client): Promise<SessionResponse> {
   const body = (await c.get(`${API}/auth/session`)).json<SessionResponse>();
   c.csrfToken = body.csrfToken;
   return body;
+}
+
+function resume(site: TestApp, browser: Client): Client {
+  const client = site.client();
+  for (const [key, value] of browser.jar) client.jar.set(key, value);
+  client.csrfToken = browser.csrfToken;
+  return client;
 }
 
 const loginError = (location: unknown) => new URL(String(location), TEST_ORIGIN).searchParams;
@@ -252,6 +259,75 @@ describe('single sign-on (OpenID Connect)', () => {
     expect(redirect.searchParams.get('post_logout_redirect_uri')).toBe(`${TEST_ORIGIN}/rooms/`);
     expect(redirect.searchParams.get('id_token_hint')).toBeTruthy();
     expect((await session(c)).user).toBeNull();
+  });
+
+  it.each(['issuer', 'client', 'disabled'] as const)(
+    'rejects old SSO cookies after an SSO change (%s)',
+    async (change) => {
+      const original = t.client();
+      await signIn(original, { account: 'demo.student3' });
+      expect((await session(original)).user).not.toBeNull();
+      const pending = t.client();
+      const callback = await approve(await start(pending), { account: 'demo.student2' });
+      const local = t.client();
+      const username = `local.${change}`;
+      await seedLocalUser(t.ctx.db, username, 'a long local password');
+      await local.login(username, 'a long local password');
+      const overrides = {
+        issuer: { SSO_ISSUER_URL: `${idp.issuer()}/other` },
+        client: { SSO_CLIENT_ID: 'another-client' },
+        disabled: { AUTH_SSO_MODE: 'off' },
+      };
+      const next = await createTestApp(ssoEnv(overrides[change]), { tdb: t.tdb });
+      try {
+        const old = resume(next, original);
+        expect((await session(old)).user).toBeNull();
+        expect(old.jar.has('__Secure-rooms_session')).toBe(false);
+        const logoutUrl = next.ctx.sso && vi.spyOn(next.ctx.sso, 'endSessionUrl');
+        const logout = await resume(next, original).post(`${API}/auth/logout`);
+        expect(logout.json()).toEqual({ ok: true, redirect: null });
+        if (logoutUrl) expect(logoutUrl).not.toHaveBeenCalled();
+        const exchange = next.ctx.sso && vi.spyOn(next.ctx.sso, 'complete');
+        const result = await resume(next, pending).get(callback);
+        if (exchange) {
+          expect(exchange).not.toHaveBeenCalled();
+          expect(loginError(result.headers.location).get('error')).toBe('SSO_STATE_INVALID');
+        } else {
+          expect(result.statusCode).toBe(404);
+        }
+        expect((await session(resume(next, local))).user?.username).toBe(username);
+      } finally {
+        await next.close();
+      }
+    },
+  );
+
+  it('keeps matching SSO cookies across restarts and client secret rotation', async () => {
+    const browser = t.client();
+    await signIn(browser, { account: 'demo.student3' });
+    const next = await createTestApp(ssoEnv({ SSO_CLIENT_SECRET: 'rotated' }), { tdb: t.tdb });
+    try {
+      expect((await session(resume(next, browser))).user?.username).toBe('demo.student3');
+    } finally {
+      await next.close();
+    }
+  });
+
+  it('rejects legacy SSO sessions and pending logins without a provider binding', async () => {
+    const browser = t.client();
+    await signIn(browser, { account: 'custom', username: 'legacy.unbound' });
+    const userId = (await session(browser)).user?.id;
+    const token = browser.jar.get('__Secure-rooms_session')!;
+    await t.ctx.db.query(sql`
+      update sessions set token_hash = ${sha256Hex(token)} where user_id = ${userId}`);
+    expect((await session(browser)).user).toBeNull();
+    const authUrl = await start(browser);
+    const binding = browser.jar.get('__Secure-rooms_sso')!;
+    await t.ctx.db.query(sql`
+      update auth_requests set binding_hash = ${sha256Hex(binding)}
+      where id = ${authUrl.searchParams.get('state')}`);
+    const res = await browser.get(await approve(authUrl, { account: 'demo.student2' }));
+    expect(loginError(res.headers.location).get('error')).toBe('SSO_STATE_INVALID');
   });
 
   it('reports a missing username claim', async () => {

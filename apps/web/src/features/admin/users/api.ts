@@ -6,6 +6,7 @@ import type {
   GrantApplyResult,
   GrantChangeRequest,
   GrantPlan,
+  Person,
   Restriction,
   RestrictionPage,
   RestrictRequest,
@@ -18,6 +19,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { sessionKey, useSessionClient, useUser } from '../../../app/session.tsx';
 import { api } from '../../../lib/api.ts';
 import { bookingKeys } from '../../booking/api.ts';
+import { useMyAttendanceChanged } from '../../mine/api.ts';
 import { roomKeys } from '../../rooms/api.ts';
 import type { Query } from '../api.ts';
 
@@ -84,6 +86,7 @@ export function useUpdateUser(id: string) {
       if (res.withdrawn > 0) {
         void qc.invalidateQueries({ queryKey: bookingKeys.all });
         void qc.invalidateQueries({ queryKey: roomKeys.all });
+        void qc.invalidateQueries({ queryKey: restrictionKeys.all });
       }
     },
   });
@@ -115,12 +118,16 @@ export function useRestrictions(q: Query) {
   });
 }
 
-/** A restriction was set or lifted: people show whether they are restricted. */
-function useRestrictionsChanged() {
+/** Omit people when a bulk revocation returns only counts and may include the manager. */
+export function useRestrictionsChanged() {
   const qc = useQueryClient();
-  return () => {
+  const me = useUser()?.id;
+  const refreshMine = useMyAttendanceChanged();
+  return (people?: readonly Person[], { mayRestrict = false } = {}) => {
+    if (people?.length === 0) return;
     void qc.invalidateQueries({ queryKey: restrictionKeys.all });
     void qc.invalidateQueries({ queryKey: userKeys.all });
+    if (!people || people.some((p) => p.id === me)) refreshMine({ mayRestrict });
   };
 }
 
@@ -129,7 +136,7 @@ export function useRestrict() {
   return useMutation({
     mutationFn: (body: RestrictRequest) => api.post<Restriction>('/admin/restrictions', body),
     meta: { quietErrors: true },
-    onSuccess: changed,
+    onSuccess: (restriction) => changed([restriction.user], { mayRestrict: true }),
   });
 }
 
@@ -139,7 +146,7 @@ export function useLiftRestriction() {
     mutationFn: ({ id, note }: { id: string; note: string }) =>
       api.post<Restriction>(`/admin/restrictions/${id}/lift`, { note }),
     meta: { quietErrors: true },
-    onSuccess: changed,
+    onSuccess: (restriction) => changed([restriction.user]),
   });
 }
 

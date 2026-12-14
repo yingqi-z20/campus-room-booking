@@ -112,7 +112,7 @@ export async function registerSecurity(app: FastifyInstance, ctx: AppContext): P
     reply.header('cache-control', 'no-store');
     const token = req.cookies[names.session];
     if (token) {
-      req.auth = await resolveSession(ctx.db, token, ctx.config.auth.sessionIdleMs);
+      req.auth = await resolveSession(ctx.db, token, ctx.config.auth.sessionIdleMs, ctx.sso);
       if (req.auth) req.locale = req.auth.user.locale;
     }
     if (UNSAFE.has(req.method)) checkCsrf(ctx, req);

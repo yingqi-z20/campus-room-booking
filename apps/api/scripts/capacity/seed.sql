@@ -69,17 +69,23 @@ from cap_param p,
 
 -- People ---------------------------------------------------------------------------------
 
+-- lpad truncates values wider than its second argument. Match JS padStart at every scale.
+create function pg_temp.cap_number(n integer, min_digits integer) returns text
+  language sql immutable as $$
+    select lpad(n::text, greatest(min_digits, length(n::text)), '0')
+  $$;
+
 create temporary table cap_user as
 select g as ord, uuidv7() as id from cap_param p, generate_series(1, p.users) g;
 create index on cap_user (ord);
 
 insert into users (id, username, name, email, department_id, source)
-select u.id, 'u' || lpad(u.ord::text, 6, '0'),
+select u.id, 'u' || pg_temp.cap_number(u.ord, 6),
        (array['王', '李', '张', '刘', '陈', '杨', '黄', '赵', '吴', '周', '徐', '孙', '马', '朱', '胡',
               '郭', '何', '林', '罗', '高'])[1 + u.ord % 20]
          || (array['子涵', '浩然', '欣怡', '宇轩', '雨桐', '梓萱', '俊杰', '思远', '一诺', '嘉怡', '晨曦',
                    '博文', '佳琪', '天佑', '诗涵'])[1 + (u.ord / 20) % 15],
-       'u' || lpad(u.ord::text, 6, '0') || '@example.edu',
+       'u' || pg_temp.cap_number(u.ord, 6) || '@example.edu',
        d.ids[1 + u.ord % array_length(d.ids, 1)], 'sso'
 from cap_user u, (select array_agg(id order by sort) as ids from departments) d;
 
@@ -236,7 +242,7 @@ where day not in (p.today - 61, p.today - 60);
 create temporary table cap_manager as
 select g as m, uuidv7() as id from cap_param p, generate_series(1, (p.rooms + 4) / 5) g;
 insert into users (id, username, name, email, source)
-select id, 'cap.mgr' || lpad(m::text, 4, '0'), '资源管理员 ' || m,
+select id, 'cap.mgr' || pg_temp.cap_number(m, 4), '资源管理员 ' || m,
        'mgr' || m || '@example.edu', 'admin'
 from cap_manager;
 insert into room_grants (room_id, user_id, created_by)

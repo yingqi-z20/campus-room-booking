@@ -11,6 +11,22 @@ const production = {
 };
 
 describe('configuration', () => {
+  it.each(['rooms.test', 'https://', 'https://[invalid]'])(
+    'reports malformed APP_BASE_URL %s along with other configuration errors',
+    (APP_BASE_URL) => {
+      const load = () => loadConfig({ ...production, APP_BASE_URL, MAIL_ENABLED: 'true' });
+      expect(load).toThrow(ConfigError);
+      expect(load).toThrow(/Invalid configuration:[\s\S]*APP_BASE_URL[\s\S]*SMTP_HOST/);
+    },
+  );
+
+  it.each(['http://rooms.test', 'https://rooms.test/?abc', 'https://rooms.test/#abc'])(
+    'rejects a parseable but invalid production APP_BASE_URL %s',
+    (APP_BASE_URL) => {
+      expect(() => loadConfig({ ...production, APP_BASE_URL })).toThrow(/APP_BASE_URL/);
+    },
+  );
+
   it('uses OIDC claim and scope defaults when overrides are left empty', () => {
     const config = loadConfig({ ...production, SSO_CLAIM_USERNAME: '', SSO_SCOPES: '' });
     expect(config.auth.sso).toMatchObject({

@@ -4,8 +4,8 @@
  *   pnpm capacity [--rooms 5000] [--users 30000] [--bookings 200000] [--reuse]
  *                 [--requests 300] [--concurrency 8] [--api-heap <MB>] [--worker-backlog <N>]
  *
- * 1. Unless --reuse, connects to the same server's postgres maintenance database, forcibly
- *    drops the target database, recreates it, runs migrations and loads seed.sql.
+ * 1. Unless --reuse, checks the server prerequisites in the postgres maintenance database,
+ *    forcibly drops the target database, recreates it, runs migrations and loads seed.sql.
  * 2. Runs the hot read paths through EXPLAIN ANALYZE: how many statements, how much database
  *    time, and any sequential scan of a large table.
  * 3. Starts the API in production mode on that database and measures key endpoints
@@ -44,12 +44,13 @@ import { loadConfig } from '../../src/config.ts';
 import type { AppContext } from '../../src/context.ts';
 import { Database, dialect, sql, type Queryable } from '../../src/db/client.ts';
 import { runMigrations } from '../../src/db/migrate.ts';
-import { randomToken, sha256Hex, uuidv7 } from '../../src/lib/ids.ts';
+import { uuidv7 } from '../../src/lib/ids.ts';
 import { createLogger } from '../../src/log.ts';
 import { createMetrics } from '../../src/metrics.ts';
 import { findOptions } from '../../src/modules/assistant/service.ts';
 import { listAudit } from '../../src/modules/audit/service.ts';
 import { scanNoShows } from '../../src/modules/attendance/service.ts';
+import { createSession } from '../../src/modules/auth/sessions.ts';
 import { loadEvalContext } from '../../src/modules/bookings/context.ts';
 import { expirePending } from '../../src/modules/bookings/expire.ts';
 import { adminBookings, approvalQueue, myBookings } from '../../src/modules/bookings/queries.ts';
@@ -59,6 +60,7 @@ import { listRooms, roomCalendar } from '../../src/modules/rooms/queries.ts';
 import { campusDay } from '../../src/modules/schedule/book.ts';
 import { roomStats, roomStatsPage, statsOverview } from '../../src/modules/stats/service.ts';
 import { listUsers } from '../../src/modules/users/service.ts';
+import { checkDatabaseName, rebuildDatabase, reportPeriod } from './inputs.ts';
 import type { SQL } from 'drizzle-orm';
 
 const TZ = 'Asia/Shanghai';
@@ -106,11 +108,7 @@ const databaseUrl =
   process.env.CAPACITY_DATABASE_URL ?? 'postgres://localhost:5432/rooms_test_capacity';
 const target = new URL(databaseUrl);
 const databaseName = decodeURIComponent(target.pathname.slice(1));
-if (!/^rooms_test_[a-z0-9_]+$/.test(databaseName)) {
-  throw new Error(
-    `refusing to use database "${databaseName}": the name must start with rooms_test_`,
-  );
-}
+checkDatabaseName(databaseName);
 const maintenanceUrl = Object.assign(new URL(databaseUrl), { pathname: '/postgres' }).toString();
 
 /** Generated people are u000001, u000002, …; lower numbers book more often. */
@@ -130,8 +128,7 @@ async function fill(today: string): Promise<void> {
   const admin = new pg.Client({ connectionString: maintenanceUrl });
   await admin.connect();
   try {
-    await admin.query(`drop database if exists "${databaseName}" with (force)`);
-    await admin.query(`create database "${databaseName}" template template0 encoding 'UTF8'`);
+    await rebuildDatabase(admin, databaseName);
   } finally {
     await admin.end();
   }
@@ -351,14 +348,9 @@ interface Scenario {
   run: (q: Queryable & Pick<Database, 'readSnapshot'>) => Promise<unknown>;
 }
 
-/** The dashboard includes today in its default 30 campus days. */
-function dashboardRange(today: string) {
-  return { from: addDays(today, -29), to: today };
-}
-
 function dashboardRoomPage(today: string, page: number) {
   return {
-    ...dashboardRange(today),
+    ...reportPeriod(today, 30).range,
     sort: 'room',
     order: 'asc',
     page: String(page),
@@ -368,8 +360,9 @@ function dashboardRoomPage(today: string, page: number) {
 
 function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
   const p = f.people;
-  const month = { from: addDays(f.today, -30), to: f.today };
-  const overviewQuery = StatsOverviewQuery.parse(dashboardRange(f.today));
+  const legacy = reportPeriod(f.today, 31);
+  const dashboard = reportPeriod(f.today, 30);
+  const overviewQuery = StatsOverviewQuery.parse(dashboard.range);
   const assistantQuery = {
     day: f.weekday,
     attendees: 30,
@@ -455,20 +448,20 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
       run: (q) => adminBookings(q, p.school, AdminBookingsQuery.parse({})),
     },
     {
-      name: '预约记录：校级，近 30 天',
-      run: (q) => adminBookings(q, p.school, AdminBookingsQuery.parse(month)),
+      name: `预约记录：校级，${legacy.label}`,
+      run: (q) => adminBookings(q, p.school, AdminBookingsQuery.parse(legacy.range)),
     },
     {
       name: '预约记录：校级，按申请人搜索',
       run: (q) => adminBookings(q, p.school, AdminBookingsQuery.parse({ q: '王子涵' })),
     },
     {
-      name: '使用统计：院系，近 30 天',
-      run: (q) => roomStats(q, p.department, StatsQuery.parse(month)),
+      name: `使用统计：院系，${legacy.label}`,
+      run: (q) => roomStats(q, p.department, StatsQuery.parse(legacy.range)),
     },
     {
-      name: '使用统计：校级，近 30 天',
-      run: (q) => roomStats(q, p.school, StatsQuery.parse(month)),
+      name: `使用统计：校级，${legacy.label}`,
+      run: (q) => roomStats(q, p.school, StatsQuery.parse(legacy.range)),
     },
     {
       name: '使用统计明细：院系，第 1 页',
@@ -479,11 +472,11 @@ function scenarios(ctx: AppContext, f: Fixtures): Scenario[] {
       run: (q) => roomStatsPage(q, p.school, StatsQuery.parse(dashboardRoomPage(f.today, 2))),
     },
     {
-      name: '使用统计概览：院系，近 30 天',
+      name: `使用统计概览：院系，${dashboard.label}`,
       run: (q) => statsOverview(q, p.department, overviewQuery),
     },
     {
-      name: '使用统计概览：校级，近 30 天',
+      name: `使用统计概览：校级，${dashboard.label}`,
       run: (q) => statsOverview(q, p.school, overviewQuery),
     },
     {
@@ -578,13 +571,14 @@ interface Session {
 }
 
 async function signIn(db: Database, userId: string): Promise<Session> {
-  const token = randomToken(32);
-  const csrf = randomToken(24);
-  await db.query(sql`
-    insert into sessions (id, token_hash, user_id, csrf_token, method, ip, user_agent, expires_at)
-    values (${uuidv7()}, ${sha256Hex(token)}, ${userId}, ${csrf}, 'sso', '127.0.0.1'::inet,
-            'capacity-check', app_now() + interval '1 day')`);
-  return { cookie: `__Secure-rooms_session=${token}`, csrf };
+  const { token, csrfToken } = await createSession(db, {
+    userId,
+    method: 'local',
+    ip: '127.0.0.1',
+    userAgent: 'capacity-check',
+    absoluteMs: 86_400_000,
+  });
+  return { cookie: `__Secure-rooms_session=${token}`, csrf: csrfToken };
 }
 
 interface Call {
@@ -710,8 +704,10 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
     department: await signIn(db, p.department),
     school: await signIn(db, p.school),
   };
-  const month = `from=${addDays(f.today, -30)}&to=${f.today}`;
-  const overviewPath = `/admin/stats/overview?${new URLSearchParams(dashboardRange(f.today)).toString()}`;
+  const legacy = reportPeriod(f.today, 31);
+  const dashboard = reportPeriod(f.today, 30);
+  const month = new URLSearchParams(legacy.range).toString();
+  const overviewPath = `/admin/stats/overview?${new URLSearchParams(dashboard.range).toString()}`;
   const roomPagePath = (page: number) =>
     `/admin/stats/rooms?${new URLSearchParams(dashboardRoomPage(f.today, page)).toString()}`;
   const previewRows = Array.from({ length: 10 }, (_, i) => ({
@@ -826,19 +822,19 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
       mix: 1,
     },
     {
-      name: 'GET /admin/bookings（校级，近 30 天）',
+      name: `GET /admin/bookings（校级，${legacy.label}）`,
       session: as.school,
       call: { method: 'GET', path: `/admin/bookings?${month}` },
       mix: 1,
     },
     {
-      name: 'GET /admin/stats（院系，近 30 天）',
+      name: `GET /admin/stats（院系，${legacy.label}）`,
       session: as.department,
       call: { method: 'GET', path: `/admin/stats?${month}` },
       mix: 0,
     },
     {
-      name: 'GET /admin/stats（校级，近 30 天）',
+      name: `GET /admin/stats（校级，${legacy.label}）`,
       session: as.school,
       call: { method: 'GET', path: `/admin/stats?${month}` },
       mix: 0,
@@ -858,13 +854,13 @@ async function measureEndpoints(db: Database, env: NodeJS.ProcessEnv, f: Fixture
       heavy: true,
     },
     {
-      name: 'GET /admin/stats/overview（院系，近 30 天）',
+      name: `GET /admin/stats/overview（院系，${dashboard.label}）`,
       session: as.department,
       call: { method: 'GET', path: overviewPath },
       mix: 1,
     },
     {
-      name: 'GET /admin/stats/overview（校级，近 30 天）',
+      name: `GET /admin/stats/overview（校级，${dashboard.label}）`,
       session: as.school,
       call: { method: 'GET', path: overviewPath },
       mix: 0,

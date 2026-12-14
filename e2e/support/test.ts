@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { test as base, expect, type BrowserContext, type Page } from '@playwright/test';
 import { StackDb } from './db.ts';
-import { IDP_ISSUER, IDP_PASSPHRASE, type StackName } from './stacks.ts';
+import { BASE_PATH, IDP_ISSUER, IDP_PASSPHRASE, type StackName } from './stacks.ts';
 
 export interface Options {
   /** Which application stack the project runs against (see stacks.ts). */
@@ -121,6 +121,21 @@ export const test = base.extend<Fixtures, WorkerFixtures & Options>({
 });
 
 export { expect };
+
+/** Sign out from the open account menu and wait for the IdP to return to the app. */
+export async function signOutThroughSso(page: Page) {
+  // Clearing the session can show /login in the old document while the IdP is still
+  // redirecting. Wait for a new navigation even when signing out from the home page.
+  const home = new URL(`${BASE_PATH}/`, page.url()).href;
+  await Promise.all([
+    page.waitForEvent(
+      'framenavigated',
+      (frame) => frame === page.mainFrame() && frame.url() === home,
+    ),
+    page.getByRole('menuitem', { name: '退出登录' }).click(),
+  ]);
+  await expect(page).toHaveURL(/\/rooms\/login/);
+}
 
 /** The page is no wider than the screen (nothing scrolls sideways). */
 export async function expectNoOverflow(page: Page): Promise<void> {

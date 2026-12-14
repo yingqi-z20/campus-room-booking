@@ -34,6 +34,7 @@ import { Pager } from '../../ui/table.tsx';
 import { useAdminBookings, useCorrectAttendance, useDecide } from './api.ts';
 import { RoomCombobox } from './room-combobox.tsx';
 import { useReportResults } from './shared.ts';
+import { useRestrictionsChanged } from './users/api.ts';
 
 const PAGE_SIZE = 50;
 
@@ -48,8 +49,13 @@ const ACTION_LABEL = {
 } as const satisfies Record<Action, string>;
 const ACTIONS = Object.keys(ACTION_LABEL) as Action[];
 
+/** Withdrawals used to leave the original no-show in place. It can still be excused. */
+const hasWithdrawnNoShow = (b: BookingOut) =>
+  (b.status === 'cancelled' || b.status === 'revoked') && b.checkin.attendance === 'no_show';
+
 /** Mirrors the server's checks, so the menu offers an action only where it can apply. */
 function applies(action: Action, b: BookingOut, nowMs: number): boolean {
+  if (hasWithdrawnNoShow(b)) return action === 'excused';
   const upcoming = Date.parse(b.startsAt) > nowMs;
   switch (action) {
     case 'approve':
@@ -219,6 +225,7 @@ function RecordList({
   const list = useAdminBookings(query);
   const decide = useDecide();
   const correct = useCorrectAttendance();
+  const restrictionsChanged = useRestrictionsChanged();
   const report = useReportResults();
   const year = useCampusNow().day.slice(0, 4);
   const selection = useViewSelection(JSON.stringify(query));
@@ -256,6 +263,11 @@ function RecordList({
       action === 'approve' || action === 'reject' || action === 'revoke'
         ? await decide.mutateAsync({ action, ids, note: note.trim() || undefined })
         : await correct.mutateAsync({ ids, attendance: action, note: note.trim() });
+    if (action !== 'approve' && action !== 'reject') {
+      const succeeded = new Set(res.results.filter((r) => r.ok).map((r) => r.id));
+      const applicants = items.filter((b) => succeeded.has(b.id)).map((b) => b.applicant);
+      restrictionsChanged(applicants, { mayRestrict: action === 'no_show' });
+    }
     report(res, (count) => t('records.done', { action: actionText(action), count }));
     selection.set([]);
   };
@@ -381,7 +393,7 @@ function RecordRow({
   ]
     .filter(Boolean)
     .join(locale === 'en' ? ': ' : '：');
-  const attendance = b.status === 'approved' ? b.checkin.attendance : null;
+  const attendance = b.status === 'approved' || hasWithdrawnNoShow(b) ? b.checkin.attendance : null;
   const sameYear = b.day.slice(0, 4) === year;
   return (
     <li className="flex gap-3 px-4 py-3 sm:px-5">

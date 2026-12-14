@@ -183,7 +183,7 @@ export async function updateRoom(
         where room_id = ${id} and status in ('pending', 'approved') and starts_at > app_now()
         order by id`);
       const revoke = input.approvedPolicy === 'revoke';
-      const changed = await closeBookings(
+      const { changed, events } = await closeBookings(
         tx,
         upcoming
           .filter((b) => b.status === 'pending' || revoke)
@@ -193,12 +193,15 @@ export async function updateRoom(
             reason: 'room_disabled',
             note: null,
           })),
-        actor.userId,
+        actor,
       );
       result.rejected = changed.filter((b) => b.status === 'rejected').length;
       result.revoked = changed.filter((b) => b.status === 'revoked').length;
       result.kept = revoke ? 0 : upcoming.filter((b) => b.status === 'approved').length;
-      await notify(tx, { mail: ctx.config.mail.enabled }, opId, outcomeEvents(changed));
+      await notify(tx, { mail: ctx.config.mail.enabled }, opId, [
+        ...outcomeEvents(changed),
+        ...events,
+      ]);
     }
     const changedFields = (
       [

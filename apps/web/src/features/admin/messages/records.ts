@@ -19,10 +19,12 @@ export const records = defineMessages(
     markExcused: '记为免签',
     confirm_one: '{action}：{count} 个场次',
     confirm_other: '{action}：{count} 个场次',
-    revokeBody: '已批准的场次会被撤销，申请人会收到通知。',
-    attendanceBody: '签到记录会更正，申请人会收到通知；记为爽约会计入预约限制。',
-    decideBody: '申请人会收到通知。',
-    reasonRequired: '理由（必填，会告知申请人）',
+    revokeBody:
+      '撤销批准会清除该场的签到状态，作废相应的爽约记录。撤销他人的预约时，系统会通知申请人。',
+    attendanceBody:
+      '更正他人的签到记录时，系统会通知申请人。爽约会计入预约限制，请尽量等签到截止后再认定。',
+    decideBody: '审批他人的预约时，系统会通知申请人。',
+    reasonRequired: '理由（必填，申请人可见）',
     reasonOptional: '理由（选填）',
     done_one: '{action}：已处理 {count} 个场次',
     done_other: '{action}：已处理 {count} 个场次',
@@ -46,11 +48,12 @@ export const records = defineMessages(
     markExcused: 'Mark excused',
     confirm_one: '{action}: {count} session',
     confirm_other: '{action}: {count} sessions',
-    revokeBody: 'Approved sessions are revoked and the applicants notified.',
+    revokeBody:
+      'Revoking approval clears attendance and voids any no-show for the session. Applicants other than you will be notified.',
     attendanceBody:
-      'Attendance is corrected and the applicants notified; a no-show counts towards restrictions.',
-    decideBody: 'The applicants are notified.',
-    reasonRequired: 'Reason (required, shown to the applicant)',
+      'Applicants other than you will be notified. No-shows count towards restrictions. Wait until the check-in window closes before marking a no-show when possible.',
+    decideBody: 'Applicants other than you will be notified.',
+    reasonRequired: 'Reason (required, visible to the applicant)',
     reasonOptional: 'Reason (optional)',
     done_one: '{action}: {count} session done',
     done_other: '{action}: {count} sessions done',

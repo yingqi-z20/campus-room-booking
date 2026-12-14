@@ -5,5 +5,5 @@
     // page.evaluate callbacks in e2e/ run in the browser.
     "types": ["node"]
   },
-  "include": ["vitest.config.ts", "playwright.config.ts", "e2e"]
+  "include": ["vitest.config.ts", "playwright.config.ts", "e2e", "tools/*.ts"]
 }

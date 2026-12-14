@@ -300,7 +300,9 @@ function BookingResults({
 }
 
 const canCancel = (b: BookingOut, nowMs: number) =>
-  (b.status === 'pending' || b.status === 'approved') && Date.parse(b.startsAt) > nowMs;
+  (b.status === 'pending' || b.status === 'approved') &&
+  b.checkin.attendance !== 'checked_in' &&
+  Date.parse(b.startsAt) > nowMs;
 
 const canReview = (b: BookingOut, nowMs: number) =>
   b.status === 'approved' && Date.parse(b.endsAt) <= nowMs && b.checkin.attendance !== 'no_show';
@@ -436,6 +438,9 @@ function BookingItem({
               <ScanLine className="size-3.5" aria-hidden />
               {t('mine.checkin.scan')}
             </span>
+          ) : null}
+          {onSelect && (checkin === 'open-app' || checkin === 'open-qr') ? (
+            <span className="text-xs text-muted">{t('mine.checkin.beforeStart')}</span>
           ) : null}
           {canReview(b, nowMs) ? (
             <Button

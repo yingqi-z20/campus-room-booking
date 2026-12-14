@@ -65,6 +65,7 @@ function CheckinRun({ roomId, token }: { roomId: string; token: string }) {
                 {t('checkin.at', { time: clock(zonedClock(Date.parse(at), format.tz).minute) })}
               </span>
             ) : null}
+            <span className="mt-2 block">{t('checkin.verify')}</span>
           </>
         }
       />

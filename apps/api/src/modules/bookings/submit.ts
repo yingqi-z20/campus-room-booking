@@ -29,6 +29,7 @@ import { loadEvalContext } from './context.ts';
 import {
   approvalRequestEvents,
   closeBookings,
+  closePending,
   outcomeEvents,
   type ChangedBooking,
 } from './engine.ts';
@@ -189,7 +190,7 @@ export async function submitBooking(
             overlaps(r, { start: p.start_min, end: p.end_min }),
         ),
       );
-      superseded = await closeBookings(
+      superseded = await closePending(
         tx,
         [...new Map(losers.map((l) => [l.id, l])).values()].map((l) => ({
           id: l.id,
@@ -309,30 +310,38 @@ export async function cancelBookings(
 ): Promise<{ id: string; ok: boolean; code: string | null }[]> {
   const unique = [...new Set(ids)];
   return ctx.db.tx(async (tx) => {
+    // Serialize against check-in, attendance corrections and the no-show worker.
+    await tx.query(sql`select id from users where id = ${actor.userId} for no key update`);
     const rows = await tx.query<{
       id: string;
       user_id: string;
       status: string;
-      started: boolean;
+      starts_at: Date;
+      attendance: string | null;
     }>(sql`
-      select id, user_id, status, starts_at <= app_now() as started from bookings
+      select id, user_id, status, starts_at, attendance from bookings
       where id = any(${sql.param(unique)}::uuid[]) order by id for no key update`);
+    const now = await tx.now();
     const byId = new Map(rows.map((r) => [r.id, r]));
     const results = unique.map((id) => {
       const b = byId.get(id);
       if (!b) return { id, ok: false, code: 'NOT_FOUND' };
       if (b.user_id !== actor.userId) return { id, ok: false, code: 'FORBIDDEN' };
-      if (b.started || (b.status !== 'pending' && b.status !== 'approved')) {
+      if (
+        b.starts_at <= now ||
+        b.attendance === 'checked_in' ||
+        (b.status !== 'pending' && b.status !== 'approved')
+      ) {
         return { id, ok: false, code: 'NOT_CANCELLABLE' };
       }
       return { id, ok: true, code: null };
     });
-    const changed = await closeBookings(
+    const { changed, events } = await closeBookings(
       tx,
       results
         .filter((r) => r.ok)
         .map((r) => ({ id: r.id, status: 'cancelled', reason: 'user', note: null })),
-      actor.userId,
+      actor,
     );
     await audit(
       tx,
@@ -345,6 +354,7 @@ export async function cancelBookings(
         departmentId: b.department_id,
       })),
     );
+    await notify(tx, { mail: ctx.config.mail.enabled }, uuidv7(), events);
     return results;
   });
 }

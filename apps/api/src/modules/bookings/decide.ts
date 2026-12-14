@@ -7,7 +7,7 @@ import { AppError } from '../../lib/errors.ts';
 import { uuidv7 } from '../../lib/ids.ts';
 import { allowedRooms, recheckRoomAccess } from '../access/access.ts';
 import { audit, type AuditEntry } from '../audit/audit.ts';
-import { notify } from '../notifications/notify.ts';
+import { notify, type NotifyEvent } from '../notifications/notify.ts';
 import { approveInOrder, PENDING_COLUMNS } from './approvals.ts';
 import type { PendingCandidate } from './arbiter.ts';
 import { closeBookings, outcomeEvents, type ChangedBooking } from './engine.ts';
@@ -61,6 +61,7 @@ export async function decideBookings(
     }
 
     let changed: ChangedBooking[];
+    let events: NotifyEvent[] = [];
     let superseded: ChangedBooking[] = [];
     if (input.action === 'approve') {
       const outcome = await approveInOrder(tx, eligible, actor.userId);
@@ -70,7 +71,7 @@ export async function decideBookings(
       // A target that lost to an earlier one in this same call was rejected as superseded.
       for (const s of superseded) if (byId.has(s.id)) codes.set(s.id, 'CONFLICT_APPROVED');
     } else {
-      changed = await closeBookings(
+      ({ changed, events } = await closeBookings(
         tx,
         eligible.map((b) => ({
           id: b.id,
@@ -78,8 +79,8 @@ export async function decideBookings(
           reason: 'manual',
           note: input.note,
         })),
-        actor.userId,
-      );
+        actor,
+      ));
     }
     const done = new Set(changed.map((b) => b.id));
     for (const b of eligible)
@@ -113,6 +114,7 @@ export async function decideBookings(
     await notify(tx, { mail: ctx.config.mail.enabled }, uuidv7(), [
       ...outcomeEvents(changed, input.note, actor.userId),
       ...outcomeEvents(superseded),
+      ...events,
     ]);
     // Closing superseded requests and queueing e-mail may have waited for other locks.
     await recheckRoomAccess(

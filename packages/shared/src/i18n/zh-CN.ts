@@ -45,7 +45,7 @@ export const zhCN = {
     RECIPIENT_NOT_ALLOWED: '收件邮箱的域名不在允许范围内（{domains}）',
     NO_BOOKABLE_ROWS: '没有可提交的场次',
     CONFLICTS_UNRESOLVED: '部分场次不可预约：请修正，或选择仅提交可用场次',
-    NOT_CANCELLABLE: '该预约已开始或已处理，无法撤销',
+    NOT_CANCELLABLE: '该预约已签到、已开始或已关闭，无法撤销',
     REASON_REQUIRED: '请填写理由',
     REVIEW_NOT_ALLOWED: '场次结束且正常使用后才能评价',
     REVIEW_EXISTS: '已评价过该场次',
@@ -131,7 +131,10 @@ export const zhCN = {
       title: '预约权限受限',
       body: '你在 {until} 前不能发起新预约。',
     },
-    restriction_lifted: { title: '预约限制已解除', body: '你的预约限制已解除，可以正常预约。' },
+    restriction_lifted: {
+      title: '预约限制已解除',
+      body: '本次预约限制已解除。若还有其他限制，须等它们解除或到期后才能恢复预约。',
+    },
   },
   restrictionReasons: {
     auto: '近期多次爽约',

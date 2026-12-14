@@ -275,9 +275,80 @@ describe('importing people', () => {
     const again = await previewOk(w.school, 'users', file);
     expect(again.rows[0]).toMatchObject({ action: 'update', changes: ['name'] });
   });
+
+  it('does not overwrite a newer phone number even if the same column would change', async () => {
+    const username = 'phone.owner';
+    const created = await w.school.client.post(`${API}/admin/users`, {
+      username,
+      name: '陈同学',
+      phone: '010-12345678',
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const contacts = (phone: string) =>
+      csv([
+        ['username', 'phone'],
+        [username, phone],
+      ]);
+    const file = contacts('010-11111111');
+    const preview = await previewOk(w.school, 'users', file);
+    const other = await signIn(t, { schoolAdmin: true });
+    const edit = contacts('010-22222222');
+    const otherPreview = await previewOk(other, 'users', edit);
+    await applyOk(other, 'users', edit, must(otherPreview.token));
+
+    expect(errorCode(await upload(w.school, 'users', 'apply', file, must(preview.token)))).toBe(
+      'STALE_PLAN',
+    );
+    expect(await t.ctx.db.one(sql`select phone from users where username = ${username}`)).toEqual({
+      phone: '010-22222222',
+    });
+    const fresh = await previewOk(w.school, 'users', file);
+    expect(fresh.rows).toEqual(preview.rows);
+    expect(fresh.token).not.toBe(preview.token);
+    expect((await applyOk(w.school, 'users', file, must(fresh.token))).updated).toBe(1);
+  });
 });
 
 describe('importing rooms', () => {
+  it('rejects the entire import after a competing update to the same capacity', async () => {
+    const code = 'IMPORT-206';
+    const second = 'IMPORT-207';
+    await w.room({ code, capacity: 36 });
+    await w.room({ code: second, capacity: 25 });
+    const file = csv([
+      ['code', 'capacity'],
+      [code, '40'],
+      [second, '30'],
+    ]);
+    const preview = await previewOk(w.school, 'rooms', file);
+    const other = await signIn(t, { adminOf: [w.catalog.departmentId] });
+    const edit = csv([
+      ['code', 'capacity'],
+      [code, '20'],
+    ]);
+    const otherPreview = await previewOk(other, 'rooms', edit);
+    await applyOk(other, 'rooms', edit, must(otherPreview.token));
+
+    expect(errorCode(await upload(w.school, 'rooms', 'apply', file, must(preview.token)))).toBe(
+      'STALE_PLAN',
+    );
+    const stored = () =>
+      t.ctx.db.query(sql`
+      select code, capacity from rooms where code in (${code}, ${second}) order by code`);
+    expect(await stored()).toEqual([
+      { code, capacity: 20 },
+      { code: second, capacity: 25 },
+    ]);
+    const fresh = await previewOk(w.school, 'rooms', file);
+    expect(fresh.rows).toEqual(preview.rows);
+    expect(fresh.token).not.toBe(preview.token);
+    expect((await applyOk(w.school, 'rooms', file, must(fresh.token))).updated).toBe(2);
+    expect(await stored()).toEqual([
+      { code, capacity: 40 },
+      { code: second, capacity: 30 },
+    ]);
+  });
+
   it('keeps room capacity when importing the attendee count from a Chinese booking report', async () => {
     const code = 'REPORT-ZH-205';
     const room = await w.room({ code, name: '研讨教室 205', capacity: 30 });

@@ -115,8 +115,11 @@ export const roomAdmin = defineMessages(
       galleryRemoveTitle: '删除这张照片？',
       galleryRemoved: '照片已删除',
       qr: '签到二维码',
-      qrHint: '将二维码打印并张贴在使用地点，供申请人到场后扫码签到。',
-      qrUnused: '这项资源现在不用扫码签到，二维码暂时用不到。',
+      qrHint: {
+        qr: '请将二维码打印并张贴在使用地点，供申请人到场后扫码签到。',
+        app: '申请人可在“我的预约”中签到，也可到场扫码。仍有场次要求扫码时，请保留现场二维码。',
+        none: '新预约无需签到。若已有场次仍要求扫码，请保留现场二维码，直到这些场次的签到窗口结束。',
+      },
       qrAlt: '{code} 签到二维码',
       qrDownload: '下载',
       qrRotate: '更换二维码',
@@ -171,7 +174,8 @@ export const roomAdmin = defineMessages(
       checkinNone: '无需签到',
       checkinApp: '应用内签到',
       checkinQr: '扫码签到',
-      checkinHint: '签到窗口内没有签到会记为爽约。修改会应用到签到尚未开放的已批准预约。',
+      checkinHint:
+        '应用内签到也允许现场扫码。错过签到窗口会记为爽约。已批准的场次只有在原窗口尚未开放且新开放时间也在未来时才更新。',
       openBefore: '开始前',
       closeAfter: '开始后',
       window: '签到窗口',
@@ -310,9 +314,11 @@ export const roomAdmin = defineMessages(
       galleryRemoveTitle: 'Remove this photo?',
       galleryRemoved: 'Photo removed',
       qr: 'Check-in QR code',
-      qrHint:
-        'Print the QR code and post it at the booking location for people to scan when they arrive.',
-      qrUnused: 'This resource does not use QR check-in at the moment.',
+      qrHint: {
+        qr: 'Print the QR code and post it at the booking location for people to scan when they arrive.',
+        app: 'People can check in under My bookings or scan this code on site. Keep it posted while any session still requires a scan.',
+        none: 'New bookings need no check-in. If any existing sessions still require a scan, keep the code posted until their check-in windows close.',
+      },
       qrAlt: 'Check-in QR code for {code}',
       qrDownload: 'Download',
       qrRotate: 'New QR code',
@@ -371,7 +377,7 @@ export const roomAdmin = defineMessages(
       checkinApp: 'In the app',
       checkinQr: 'Scan QR code',
       checkinHint:
-        'Missing the check-in window counts as a no-show. Changes apply to approved bookings whose window has not opened.',
+        'In-app check-in also allows scanning the code on site. Missing the window counts as a no-show. Approved sessions change only if the original window has yet to open and the new opening time is still in the future.',
       openBefore: 'Before start',
       closeAfter: 'After start',
       window: 'Check-in window',

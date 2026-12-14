@@ -4,7 +4,7 @@ export const mine = defineMessages(
   {
     page: {
       title: '我的预约',
-      description: '跟踪审批进度、按时签到；用完后可以匿名评价。',
+      description: '跟踪审批进度、按时签到，使用结束后可以评价。',
       book: '预约资源',
       dismiss: '知道了',
     },
@@ -41,6 +41,7 @@ export const mine = defineMessages(
       opensAt: '{time} 起可签到',
       until: '签到截止 {time}',
       scan: '请扫描使用地点的二维码签到',
+      beforeStart: '签到后不能自行撤销预约。',
       success: '签到成功',
     },
     cancel: {
@@ -52,8 +53,8 @@ export const mine = defineMessages(
       confirm: '撤销预约',
       done_one: '已撤销 {count} 个场次',
       done_other: '已撤销 {count} 个场次',
-      partial_one: '{count} 个场次未能撤销：已开始或已被处理。',
-      partial_other: '{count} 个场次未能撤销：已开始或已被处理。',
+      partial_one: '{count} 个场次因已签到、已开始或已被处理而无法撤销。',
+      partial_other: '{count} 个场次因已签到、已开始或已被处理而无法撤销。',
     },
     review: {
       action: '评价',
@@ -63,7 +64,7 @@ export const mine = defineMessages(
       scoreOption_one: '{count} 星',
       scoreOption_other: '{count} 星',
       body: '评价内容',
-      bodyHint: '匿名展示给其他用户，最多 1000 字；可以不写。',
+      bodyHint: '正文选填，最多 1000 字。公开评价不署名，这项资源的管理者能看到你的姓名和账号。',
       bodyPlaceholder: '设备、环境、使用体验等',
       photos: '评价图片',
       photoAlt: '评价图片，第 {index} 张，共 {count} 张',
@@ -92,8 +93,7 @@ export const mine = defineMessages(
   {
     page: {
       title: 'My bookings',
-      description:
-        'Follow approvals and check in on time; afterwards you can leave an anonymous review.',
+      description: 'Track approvals, check in on time and leave a review after your session.',
       book: 'Book a resource',
       dismiss: 'Got it',
     },
@@ -131,6 +131,7 @@ export const mine = defineMessages(
       opensAt: 'Check-in opens at {time}',
       until: 'Check in by {time}',
       scan: 'Scan the QR code at the booking location to check in',
+      beforeStart: 'You cannot cancel a booking after checking in.',
       success: 'Checked in',
     },
     cancel: {
@@ -143,9 +144,9 @@ export const mine = defineMessages(
       done_one: '{count} session cancelled',
       done_other: '{count} sessions cancelled',
       partial_one:
-        '{count} session could not be cancelled: it has started or was already processed.',
+        '{count} session could not be cancelled because it had started or was already checked in or processed.',
       partial_other:
-        '{count} sessions could not be cancelled: they have started or were already processed.',
+        '{count} sessions could not be cancelled because they had started or were already checked in or processed.',
     },
     review: {
       action: 'Review',
@@ -155,7 +156,8 @@ export const mine = defineMessages(
       scoreOption_one: '{count} star',
       scoreOption_other: '{count} stars',
       body: 'Review',
-      bodyHint: 'Shown anonymously to others; up to 1000 characters, optional.',
+      bodyHint:
+        'Comments are optional, up to 1000 characters. Public reviews omit your name. Managers of this resource can see your name and username.',
       bodyPlaceholder: 'Equipment, environment, how it went',
       photos: 'Review photos',
       photoAlt: 'Review photo {index} of {count}',

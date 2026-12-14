@@ -26,11 +26,12 @@ import { audit, type AuditEntry } from '../audit/audit.ts';
 import { getBooking } from '../bookings/queries.ts';
 import { notify, type NotifyEvent } from '../notifications/notify.ts';
 import { loadSettings } from '../settings/service.ts';
+import { voidStrikes } from './strikes.ts';
 
 type State = 'expected' | 'checked_in' | 'no_show' | 'excused';
 type TargetState = Exclude<State, 'expected'>;
 
-/** An approved booking with check-in, locked by the caller. */
+/** A booking and its check-in settings, locked by the caller. */
 interface Target {
   id: string;
   user_id: string;
@@ -93,9 +94,7 @@ async function applyChanges(
   now: Date,
   policy: NoShowPolicy,
 ): Promise<{ events: NotifyEvent[]; audits: AuditEntry[] }> {
-  const events: NotifyEvent[] = [];
-  const audits: AuditEntry[] = [];
-  if (changes.length === 0) return { events, audits };
+  if (changes.length === 0) return { events: [], audits: [] };
 
   const rows = changes.map((c) => ({ id: c.target.id, attendance: c.to }));
   await tx.query(sql`
@@ -120,39 +119,7 @@ async function applyChanges(
   const voiding = changes
     .filter((c) => c.target.attendance === 'no_show' && c.to !== 'no_show')
     .map((c) => c.target.id);
-  if (voiding.length > 0) {
-    const strikes = await tx.query<{ id: string; restriction_id: string | null }>(sql`
-      select id, restriction_id from no_show_strikes
-      where booking_id = any(${sql.param(voiding)}::uuid[]) order by user_id, id for update`);
-    await tx.query(sql`
-      update no_show_strikes set voided = true, restriction_id = null
-      where id = any(${sql.param(strikes.map((s) => s.id))}::uuid[])`);
-    const linked = [
-      ...new Set(strikes.flatMap((s) => (s.restriction_id ? [s.restriction_id] : []))),
-    ];
-    if (linked.length > 0) {
-      const lifted = await tx.query<{ id: string; user_id: string }>(sql`
-        update booking_restrictions set lifted_at = ${now}, lifted_by = ${actorId}
-        where id = any(${sql.param(linked)}::uuid[]) and source = 'auto'
-          and lifted_at is null and ends_at > ${now}
-        returning id, user_id`);
-      if (lifted.length > 0) {
-        // The other strikes behind a lifted restriction count again.
-        await tx.query(sql`
-          update no_show_strikes set restriction_id = null
-          where restriction_id = any(${sql.param(lifted.map((l) => l.id))}::uuid[])`);
-      }
-      for (const l of lifted) {
-        events.push({ userId: l.user_id, type: 'restriction_lifted', reason: 'strike_voided' });
-        audits.push({
-          action: 'restriction.lift',
-          targetType: 'restriction',
-          targetId: l.id,
-          data: { userId: l.user_id, reason: 'strike_voided' },
-        });
-      }
-    }
-  }
+  const { events, audits } = await voidStrikes(tx, voiding, actorId, now);
 
   const striking = changes.filter((c) => c.to === 'no_show' && c.target.attendance !== 'no_show');
   if (striking.length > 0) {
@@ -343,7 +310,16 @@ export async function correctAttendance(
         const t = byId.get(id);
         if (!t) codes.set(id, 'NOT_FOUND');
         else if (!allowed.has(t.room_id)) codes.set(id, 'FORBIDDEN');
-        else if (t.status !== 'approved' || t.attendance === null || !t.checkin_opens_at) {
+        // Before withdrawal voided strikes, some closed bookings kept a no-show.
+        // Managers may only excuse those, never create new attendance on a closed booking.
+        else if (
+          (t.status === 'cancelled' || t.status === 'revoked') &&
+          t.attendance === 'no_show' &&
+          input.attendance === 'excused'
+        ) {
+          codes.set(id, null);
+          changes.push({ target: t, to: 'excused', note: input.note });
+        } else if (t.status !== 'approved' || t.attendance === null || !t.checkin_opens_at) {
           codes.set(id, 'CHECKIN_NOT_REQUIRED');
         } else if (now < t.checkin_opens_at) codes.set(id, 'CHECKIN_NOT_OPEN');
         else {

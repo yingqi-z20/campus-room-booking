@@ -8,7 +8,7 @@ import {
   type ArbiterRoom,
   type PendingCandidate,
 } from './arbiter.ts';
-import { approveBookings, closeBookings, lockBookings, type ChangedBooking } from './engine.ts';
+import { approveBookings, closePending, lockBookings, type ChangedBooking } from './engine.ts';
 
 export const PENDING_COLUMNS = sql`b.id, b.user_id, b.room_id, b.day, b.start_min, b.end_min,
   b.attendees, b.starts_at, b.created_at`;
@@ -116,7 +116,7 @@ export async function approveInOrder(
         overlaps(s, { start: c.start_min, end: c.end_min }),
       ),
   );
-  const superseded = await closeBookings(
+  const superseded = await closePending(
     tx,
     losers.map((l) => ({ id: l.id, status: 'rejected', reason: 'superseded', note: null })),
     actorId,

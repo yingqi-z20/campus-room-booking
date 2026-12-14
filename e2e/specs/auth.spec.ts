@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { hashPassword } from '../../apps/api/src/lib/password.ts';
-import { expect, expectNoOverflow, test } from '../support/test.ts';
+import { expect, expectNoOverflow, signOutThroughSso, test } from '../support/test.ts';
 
 const sessionUrl = '**/api/v1/auth/session';
 
@@ -59,8 +59,7 @@ test.describe('sign-in', () => {
 
     // Signing out ends the session here.
     await page.getByRole('button', { name: '当前账号：演示 · 王同学' }).click();
-    await page.getByRole('menuitem', { name: '退出登录' }).click();
-    await expect(page).toHaveURL(/\/rooms\/login/);
+    await signOutThroughSso(page);
     await page.goto('me/bookings');
     await expect(page).toHaveURL(/\/rooms\/login/);
 

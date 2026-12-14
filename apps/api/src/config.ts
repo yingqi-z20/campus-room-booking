@@ -94,15 +94,16 @@ const EnvSchema = z
     const need = (key: keyof typeof env, why: string) => {
       if (env[key] === undefined) ctx.addIssue({ code: 'custom', path: [key], message: why });
     };
-    const base = new URL(env.APP_BASE_URL);
-    if (base.search || base.hash) {
+    // Zod can run this check even when httpUrl has already reported a malformed URL.
+    const base = URL.parse(env.APP_BASE_URL);
+    if (base?.search || base?.hash) {
       ctx.addIssue({
         code: 'custom',
         path: ['APP_BASE_URL'],
         message: 'must not contain a query string or fragment',
       });
     }
-    if (env.NODE_ENV === 'production' && base.protocol !== 'https:') {
+    if (base && env.NODE_ENV === 'production' && base.protocol !== 'https:') {
       ctx.addIssue({
         code: 'custom',
         path: ['APP_BASE_URL'],

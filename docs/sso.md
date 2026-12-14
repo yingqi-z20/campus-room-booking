@@ -30,6 +30,7 @@
 - OIDC：签发方地址（issuer），`<issuer>/.well-known/openid-configuration` 能打开；OAuth2：授权、令牌、用户信息三个端点；
 - 客户端 ID 和密钥；
 - 稳定、唯一且不会重新分配的标识，以及用户名（通常是学工号）、姓名、邮箱、院系代码的字段名。OAuth2 的长整数编号请身份源以十进制字符串返回；
+- 确认用户名由校方控制、转为小写后仍然唯一，且不会重新分配给其他人。首次登录关联已有账号和授予首批管理员权限都用到用户名，见[账号怎么对上](#账号怎么对上)；
 - 院系代码的取值表，后台"目录与学期"里的院系代码要和它一致；
 - 是否支持 RP 发起的退出（发现文档里有 `end_session_endpoint`）；
 - 一两个测试账号。
@@ -57,18 +58,27 @@ SSO_END_SESSION=true
 
 `SSO_ISSUER_URL` 要和发现文档里的 `issuer` 一致，带路径时末尾有没有斜杠也算；不一致时取不到配置，用户看到"外部服务暂时不可用"，api 日志里是 `SSO discovery failed`。`SSO_LABEL_ZH`、`SSO_LABEL_EN` 是登录按钮上的名字。
 
-GitLab 可通过 OAuth2 接入。将示例主机 `gitlab.example.edu` 替换为本校的 GitLab 地址，注册本站回调地址 `<APP_BASE_URL>/api/v1/auth/sso/callback`，勾选 `read_user`，把该应用的客户端凭据填入以下配置。
+GitLab 可通过 OAuth2 接入。将示例主机 `gitlab.example.edu` 替换为本校的 GitLab 地址，注册本站回调地址 `<APP_BASE_URL>/api/v1/auth/sso/callback`，勾选 `read_user`，把该应用的客户端凭据填入以下配置。已有站点先按[更换身份源](#更换身份源)核对账号。由上面的 OIDC 示例切换时，逐项替换同名变量，尤其要改权限和用户名字段。
 
 ```dotenv
 AUTH_SSO_MODE=oauth2
+SSO_ISSUER_URL=
+SSO_INTERNAL_ISSUER_URL=
 SSO_AUTHORIZATION_ENDPOINT=https://gitlab.example.edu/oauth/authorize
 SSO_TOKEN_ENDPOINT=https://gitlab.example.edu/oauth/token
 SSO_USERINFO_ENDPOINT=https://gitlab.example.edu/api/v4/user
 SSO_CLIENT_ID=<本站的 GitLab Application ID>
 SSO_CLIENT_SECRET=<本站的 GitLab Application Secret>
+SSO_SCOPES=read_user
+SSO_CLAIM_SUBJECT=id
+SSO_OAUTH2_SUBJECT_TYPE=number
+SSO_CLAIM_USERNAME=username
+SSO_CLAIM_NAME=name
+SSO_CLAIM_EMAIL=email
+SSO_CLAIM_DEPARTMENT=
 ```
 
-OAuth2 默认按 GitLab 的用户信息格式读取账号。例如，`{"id":42,"username":"s01"}` 对应唯一身份标识 `42` 和用户名 `s01`。姓名和邮箱分别取自 `name` 和 `email`。OAuth2 模式不需要 `SSO_ISSUER_URL`，退出只结束本站会话。从 OIDC 改成 OAuth2 时把 `SSO_ISSUER_URL` 和 `SSO_INTERNAL_ISSUER_URL` 一并清空：两项都留着的话，服务端发往 `SSO_ISSUER_URL` 之下的请求仍会被改写到内部地址（见[内部地址和 http](#内部地址和-http)）。[GitLab 当前用户接口](https://docs.gitlab.com/api/users/#retrieve-the-current-user)
+OAuth2 默认按 [GitLab 当前用户接口](https://docs.gitlab.com/api/users/#retrieve-the-current-user)的格式读取账号。例如，`{"id":42,"username":"s01"}` 对应唯一身份标识 `42` 和用户名 `s01`。若保留 OIDC 示例里的 `preferred_username`，上述响应会触发 `SSO_MISSING_CLAIM`。示例清空两个 issuer 地址，避免服务端沿用旧的[内部地址改写](#内部地址和-http)。自定义身份源应按对方约定填写权限、唯一标识的类型和各字段名。
 
 OIDC 的发现文档在第一次登录时获取，之后缓存在 api 进程里，获取失败时下次登录再试。OIDC 模式下对身份源的每个请求超时 10 秒，OAuth2 模式用客户端库的默认值 30 秒。身份源更新发现文档中的端点地址后，用 `docker compose restart api` 刷新缓存。如果修改了部署目录的 `.env`，用 `docker compose up -d` 让 Compose 用新配置重建服务。
 
@@ -92,6 +102,8 @@ OIDC 的发现文档在第一次登录时获取，之后缓存在 api 进程里�
 - 每次登录都用身份源的姓名、邮箱、院系更新账号（身份源没给的项保持原值）。所以这些信息要在身份源那边改，在后台改了，下次登录还会被覆盖；"个人设置"页也是这样告诉用户的。
 
 ### 已有账号升级
+
+**首次升级到绑定身份源配置的版本时，所有 SSO 用户都需要重新登录，正在进行的登录也要重新发起。** 本地密码会话、账号关联、预约和权限不受此变更影响。升级无需为此修改表结构。若同时更换身份源，请按[切换步骤](#更换身份源)操作。
 
 显式配置的字段、类型和权限优先。第一个版本里，OAuth2 模式的默认值和 OIDC 相同：唯一标识取 `sub`，用户名取 `preferred_username`，权限是 `openid profile email`；唯一标识是 JSON 字符串或数字都接受，数字转成文本保存（`42` 存为 `"42"`）。现在 OAuth2 的默认值按 GitLab 设定（`id`、`username`、`read_user`），并新增 `SSO_OAUTH2_SUBJECT_TYPE`（默认 `number`），只接受设定的那一种 JSON 类型。已有 OAuth2 站点升级前：
 
@@ -139,11 +151,35 @@ RETURNING id, provider, user_id, subject;
 - 改了 OIDC 的 `SSO_ISSUER_URL` 或 OAuth2 授权端点的来源（协议、主机、端口），系统按新身份源处理，首次登录时会按用户名关联已有账号。切换前须确认新旧身份源中的同名账号属于同一个人，尤其要核对管理员账号；
 - 停用的账号不能登录。
 
-首批管理员用 `BOOTSTRAP_ADMIN_USERNAMES`：名单里的用户名（不分大小写）每次登录都会被授予校级管理员，建好后清空（见 [deploy.md](deploy.md#首批管理员)）。
+首次关联按小写用户名匹配，账号已有的管理权限会保留。若校方无法保证用户名由其控制、小写后唯一且不重新分配，请先核对预建账号，避免提前授权。让本人登录并核实身份源、唯一标识和本站账号的一一对应关系，再由校级管理员授权。
+
+确认归属后可用 `BOOTSTRAP_ADMIN_USERNAMES` 设置[首批管理员](deploy.md#首批管理员)。名单按本站用户名匹配，不分大小写。无论用 SSO 还是本地密码登录，每次登录都会获得校级管理员权限。建好后清空名单并重建服务，已授予的权限仍会保留。
+
+## 更换身份源
+
+**先核对人员，再切换登录。** 更换协议或身份源时，要逐一核对同名账号，尤其是已有管理权限的账号。OAuth2 若只改同一来源下的端点路径或客户端 ID，数据库中的 `provider` 不变。新旧目录若把同一个 `subject` 分给不同人，登录仍会关联到原用户。归属不确定时暂停切换，按[已有账号升级](#已有账号升级)核实标识和映射。
+
+SSO 会话和未完成的登录请求都会校验签发时的协议、签发方和内部地址、OAuth2 三个端点、客户端 ID、回调地址、用户名字段，以及 OAuth2 唯一标识的字段和类型。上述配置变更或关闭 SSO 后，原 Cookie 在新配置下不可用，退出也不会把原 ID 令牌带给新身份源。仅轮换客户端密钥不会注销会话。
+
+**切回原配置时，数据库里尚未过期的记录和对应 Cookie 仍可能重新生效。** 正式换源时，按以下步骤同时清除旧 SSO 会话和登录请求。即使身份源更换了背后的人员目录而地址未变，也要执行清理。
+
+1. [核对部署目标](deploy.md#核对部署目标)，备份数据库和配置，确认应急管理员可用。安排维护窗口，暂停对外访问，停止所有连接此库的 api 实例。单机 Compose 部署可用 `docker compose stop api`。保持数据库运行。
+2. 在已核对的部署目录运行下列命令。它会让所有 SSO 用户重新登录，保留本地密码会话、账号关联和预约。确认事务提交成功后再继续。
+
+   ```bash
+   docker compose exec -T db psql -X -U rooms -d rooms -v ON_ERROR_STOP=1 --single-transaction \
+     -c "DELETE FROM public.sessions WHERE method = 'sso'" \
+     -c 'DELETE FROM public.auth_requests'
+   ```
+
+3. 更新 `.env`，按原有部署方式和 profile 执行 `docker compose up -d`。所有 api 实例使用同一份新配置，避免新旧实例同时接收请求。
+4. 用仍保留旧 Cookie 的测试浏览器确认本站要求重新登录。通过新身份源登录普通用户和管理员测试账号，核对原预约、院系和权限，再按下节检查退出目标。验收通过后恢复对外访问。若回滚并恢复了清理前的数据库快照，在开放访问前再次清理旧会话和登录请求。
 
 ## 退出登录
 
-`SSO_END_SESSION=true`（默认）且身份源的发现文档里有 `end_session_endpoint` 时，在本系统退出会同时退出统一身份认证：浏览器先到身份源的退出页面，再回到 `<APP_BASE_URL>/`。设为 `false` 时只退出本系统，身份源那边还登录着，下次点"统一身份认证"可能直接进来。公用电脑多的场合建议保持开启。
+退出时本站先结束当前会话。对于有效的 OIDC 会话，若 `SSO_END_SESSION=true`（默认）且发现文档声明了 `end_session_endpoint`，本站会引导浏览器前往身份源发起退出，并请求退出后返回 `<APP_BASE_URL>/`。身份源可能要求用户确认。是否完成退出取决于浏览器跳转和身份源的处理。
+
+本地密码登录、OAuth2 登录、关闭单点退出或无法生成退出地址时，只结束本站会话。身份源仍有登录状态时，再点“统一身份认证”可能直接进入本站。公用电脑建议开启单点退出，并确认身份源已登出。测试时核对跳转目标和再次登录是否符合校方要求，避免记录带有 `id_token_hint` 的完整地址。
 
 ## 内部地址和 http
 
@@ -158,7 +194,7 @@ RETURNING id, provider, user_id, subject;
 | ---------------------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------- |
 | 外部服务暂时不可用，请稍后再试                       | `UPSTREAM_FAILED`      | 取不到发现文档：地址写错、网络不通、证书不受信任、`issuer` 不一致。日志 `SSO discovery failed` |
 | 统一身份认证登录失败，请重试                         | `SSO_FAILED`           | 客户端密钥错误、用户取消授权、服务器时钟偏差过大，或 OAuth2 用户信息端点请求失败               |
-| 登录请求已过期，请重新登录                           | `SSO_STATE_INVALID`    | 发起 SSO 后超过 10 分钟才回调，换了浏览器，重复回调，或浏览器拦截了 Cookie                     |
+| 登录请求已过期，请重新登录                           | `SSO_STATE_INVALID`    | 超过 10 分钟才回调、换浏览器、重复回调、Cookie 被拦截，或登录期间更换了身份源配置              |
 | 身份源未返回必要的账号信息（字段名），请联系管理员   | `SSO_MISSING_CLAIM`    | 字段缺失，检查映射的名称和 scope                                                               |
 | 身份源返回的账号信息格式无效（字段名），请联系管理员 | `SSO_INVALID_CLAIM`    | 字段存在，检查 JSON 类型、字符串格式、长度和数值精度                                           |
 | 用户名 X 已被其他账号占用，请联系管理员处理          | `SSO_ACCOUNT_CONFLICT` | 见上文[账号怎么对上](#账号怎么对上)                                                            |
@@ -171,6 +207,8 @@ RETURNING id, provider, user_id, subject;
 ## 用模拟身份源测试
 
 `tools/dev-idp` 是一个简单的 OIDC 身份源：授权码 + PKCE、ES256 签名的 ID 令牌、用户信息和 RP 发起的退出，状态都在内存里。登录页上可以选演示角色（`demo.admin`、`demo.cs` 等，和 `seed:demo` 的演示数据对应），也可以自填用户名、姓名、院系代码和邮箱，方便试各种情况。它没有真实账号，**不能用于生产**。
+
+模拟身份源会把自填的院系代码转为小写，只接受 1～32 位小写英文字母、数字、下划线和短横线。正式目录可用大写或中文，匹配时区分大小写。例如，输入 `CS` 会送出 `cs`，无法匹配目录里的 `CS`。测试自动归入院系时请使用小写编号，并设置 `SSO_CLAIM_DEPARTMENT=department`。
 
 本机开发：`.env.example` 已经配好，`pnpm dev` 会同时起 api、网页和模拟身份源（`http://localhost:3001`），登录页点"统一身份认证"即可。
 

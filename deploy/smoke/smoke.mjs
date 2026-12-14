@@ -8,9 +8,11 @@
 //   3. 在需要审批的 JX-205 提交一场预约，计算机学院管理员 demo.cs 登录后批准，申请人看到本场的已批准状态和通知；
 //   4. --mail-sink 核对收件人和批准场次。使用真实 SMTP 时核对本场通知所属邮件的投递状态，再人工查收；
 //   5. 在自动批准、应用内签到的图书馆研讨间预约今天最近的时段，签到窗口打开后签到；
-//   6. 取消本次创建的预约（--keep 时保留）。
+//   6. 尝试取消本次创建的预约，保留已签到或已开始的场次（--keep 时全部保留）。
 //
-//   DEV_IDP_PASSPHRASE=<口令> node deploy/smoke/smoke.mjs --base https://localhost:8443/rooms
+//   deploy/smoke/run.sh test
+//   # 测试站先通过环境变量设置 DEV_IDP_PASSPHRASE，再执行
+//   node deploy/smoke/smoke.mjs --base https://test.example.edu/rooms
 //
 // 选项：
 //   --base URL            站点地址，即 APP_BASE_URL（也可用环境变量 SMOKE_BASE）
@@ -452,11 +454,10 @@ if (created.length && !opts.keep) {
     const result = await booker.api('POST', '/bookings/cancel', { ids: created });
     if (result.failed) {
       const codes = result.results.filter((r) => !r.ok).map((r) => r.code);
-      // Bookings can be cancelled until they start; one checked in to after its start cannot
-      // be any more, which is expected here.
+      // Check-in prevents cancellation even when the booking has yet to start.
       if (codes.some((c) => c !== 'NOT_CANCELLABLE')) throw new Error(codes.join(', '));
     }
-    return `取消 ${result.succeeded} 场${result.failed ? `，${result.failed} 场已开始不能取消` : ''}`;
+    return `取消 ${result.succeeded} 场${result.failed ? `，${result.failed} 场不可取消（如已签到或已开始）` : ''}`;
   });
 }
 

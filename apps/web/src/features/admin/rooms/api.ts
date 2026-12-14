@@ -13,6 +13,7 @@ import { api } from '../../../lib/api.ts';
 import { bookingKeys } from '../../booking/api.ts';
 import { notificationKeys } from '../../notifications/api.ts';
 import { roomKeys } from '../../rooms/api.ts';
+import { useRestrictionsChanged } from '../users/api.ts';
 
 type Impact = { rejected: number; revoked: number; kept: number };
 type RulesResult = { updated: number; approved: number; rejected: number };
@@ -65,6 +66,7 @@ export function useCreateRoom() {
 
 export function useUpdateRoom(id: string) {
   const changed = useRoomsChanged();
+  const restrictionsChanged = useRestrictionsChanged();
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: UpdateRoomRequest) =>
@@ -72,6 +74,7 @@ export function useUpdateRoom(id: string) {
     onSuccess: (res) => {
       qc.setQueryData(roomAdminKeys.detail(id), res.room);
       changed(res.impact.rejected + res.impact.revoked > 0);
+      if (res.impact.revoked > 0) restrictionsChanged();
     },
     meta: { quietErrors: true },
   });

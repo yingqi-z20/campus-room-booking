@@ -201,9 +201,9 @@ async function loadCounts(
            count(*) filter (where b.status = 'cancelled')::int as cancelled,
            count(*) filter (where b.status = 'revoked')::int as revoked,
            count(*) filter (where b.status = 'expired')::int as expired,
-           count(*) filter (where b.attendance = 'checked_in')::int as checked_in,
-           count(*) filter (where b.attendance = 'no_show')::int as no_show,
-           count(*) filter (where b.attendance = 'excused')::int as excused,
+           count(*) filter (where b.status = 'approved' and b.attendance = 'checked_in')::int as checked_in,
+           count(*) filter (where b.status = 'approved' and b.attendance = 'no_show')::int as no_show,
+           count(*) filter (where b.status = 'approved' and b.attendance = 'excused')::int as excused,
            ${DECISION_SECONDS} as decision_seconds_sum, ${DECISIONS}::int as decisions,
            sum(extract(epoch from app_now() - b.created_at) / 3600)
              filter (where b.status = 'pending') as waiting_hours_sum,
@@ -469,7 +469,7 @@ export function roomStatsPage(
 const BOOKING_RANK: Record<Exclude<StatsSort, 'room' | 'utilization'>, SQL> = {
   requests: sql`count(b.id)`,
   approved: sql`count(*) filter (where b.status = 'approved')`,
-  noShow: sql`count(*) filter (where b.attendance = 'no_show')`,
+  noShow: sql`count(*) filter (where b.status = 'approved' and b.attendance = 'no_show')`,
   decision: sql`floor(coalesce(${DECISION_SECONDS}, 0)::float8
     / nullif(${DECISIONS} * ${SECONDS_PER_TENTH_HOUR}, 0) + 0.5)`,
   rating: sql`floor(sum(v.score)::float8 / nullif(count(v.score), 0) * 100 + 0.5)`,

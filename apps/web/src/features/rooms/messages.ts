@@ -73,7 +73,7 @@ export const rooms = defineMessages(
       departmentOnly: '仅限{department}成员预约',
       checkin: '签到',
       checkinNone: '无需签到',
-      checkinApp: '开始前 {before} 分钟至开始后 {after} 分钟内在“我的预约”签到',
+      checkinApp: '开始前 {before} 分钟至开始后 {after} 分钟内在“我的预约”签到，也可到场扫码',
       checkinQr: '开始前 {before} 分钟至开始后 {after} 分钟内扫描使用地点的二维码签到',
       manage: '审批该资源的预约',
       edit: '编辑资源',
@@ -211,7 +211,7 @@ export const rooms = defineMessages(
       checkin: 'Check-in',
       checkinNone: 'No check-in',
       checkinApp:
-        'Check in under My bookings from {before} min before to {after} min after the start',
+        'Check in under My bookings or scan the code on site from {before} min before to {after} min after the start',
       checkinQr:
         'Scan the QR code at the booking location from {before} min before to {after} min after the start',
       manage: 'Approvals for this resource',

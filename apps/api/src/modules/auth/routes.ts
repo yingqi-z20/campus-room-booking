@@ -20,7 +20,7 @@ import {
   ssoCookieOptions,
 } from '../../http/security.ts';
 import { AppError, isAppError } from '../../lib/errors.ts';
-import { randomToken, sha256Hex } from '../../lib/ids.ts';
+import { randomToken } from '../../lib/ids.ts';
 import {
   buildSessionResponse,
   changePassword,
@@ -152,7 +152,7 @@ export function authRoutes(ctx: AppContext): FastifyPluginAsyncZod {
           const binding = randomToken(24);
           await ctx.db.query(sql`
             insert into auth_requests (id, binding_hash, nonce, code_verifier, return_to, expires_at)
-            values (${checks.state}, ${sha256Hex(binding)}, ${checks.nonce}, ${checks.codeVerifier},
+            values (${checks.state}, ${sso.cookieHash('login', binding)}, ${checks.nonce}, ${checks.codeVerifier},
                     ${safeReturnTo(basePath, req.query.returnTo)},
                     app_now() + make_interval(secs => ${SSO_REQUEST_TTL_SECONDS}))`);
           reply.setCookie(names.sso, binding, ssoCookieOptions(ctx, SSO_REQUEST_TTL_SECONDS));
@@ -184,7 +184,7 @@ export function authRoutes(ctx: AppContext): FastifyPluginAsyncZod {
           // callback URL neither works elsewhere nor cancels the rightful sign-in.
           const pending = await ctx.db.one<PendingSso>(sql`
             delete from auth_requests
-            where id = ${state} and binding_hash = ${sha256Hex(binding)}
+            where id = ${state} and binding_hash = ${sso.cookieHash('login', binding)}
             returning nonce, code_verifier, return_to, expires_at <= app_now() as expired`);
           if (!pending || pending.expired) throw new AppError('SSO_STATE_INVALID');
           // Validate against the public callback URL, not whatever host the proxy used.

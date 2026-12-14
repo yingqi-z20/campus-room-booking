@@ -1,6 +1,9 @@
 import type { OutcomeReason } from '@rooms/shared';
 import type { NotificationItem, NotificationType } from '@rooms/shared/contracts';
 import { sql, type Tx } from '../../db/client.ts';
+import type { Actor } from '../../http/request.ts';
+import { voidStrikes } from '../attendance/strikes.ts';
+import { audit } from '../audit/audit.ts';
 import type { NotifyEvent } from '../notifications/notify.ts';
 
 /** A booking row as returned by status changes, with what notifications need. */
@@ -72,11 +75,11 @@ export async function approveBookings(
  * Moves bookings to a final status in one statement: rejected / expired from pending,
  * revoked from approved, cancelled from either. Rows already elsewhere are skipped.
  */
-export async function closeBookings(
+async function closeRows(
   tx: Tx,
   closings: readonly Closing[],
   decidedBy: string | null,
-): Promise<ChangedBooking[]> {
+): Promise<ClosedBooking[]> {
   if (closings.length === 0) return [];
   await lockBookings(
     tx,
@@ -88,18 +91,62 @@ export async function closeBookings(
     reason: c.reason,
     note: c.note,
   }));
-  return tx.query<ChangedBooking>(sql`
+  return tx.query<ClosedBooking>(sql`
     update bookings b set
       status = v.status, outcome_reason = v.reason, outcome_note = v.note,
-      decided_at = app_now(), decided_by = ${decidedBy}
+      decided_at = app_now(), decided_by = ${decidedBy},
+      checkin_mode = 'none', checkin_opens_at = null, checkin_closes_at = null,
+      attendance = null, checked_in_at = null
     from jsonb_to_recordset(${JSON.stringify(rows)}::jsonb)
            as v(id uuid, status text, reason text, note text),
          rooms r
     where b.id = v.id and r.id = b.room_id
+      -- Bulk changes selected candidates before waiting for the booking locks.
+      and (v.reason not in ('room_disabled', 'schedule_changed', 'account_disabled')
+           or b.starts_at > app_now())
       and b.status = any(case v.status when 'revoked' then array['approved']
                                        when 'cancelled' then array['pending', 'approved']
                                        else array['pending'] end)
-    ${RETURNING}`);
+    ${RETURNING}, old.attendance = 'no_show' as was_no_show`);
+}
+
+interface ClosedBooking extends ChangedBooking {
+  was_no_show: boolean | null;
+}
+
+/** Expiration and displacement never touch approved bookings or attendance. */
+export function closePending(
+  tx: Tx,
+  closings: readonly (Closing & { status: 'expired' | 'rejected' })[],
+  decidedBy: string | null,
+): Promise<ChangedBooking[]> {
+  return closeRows(tx, closings, decidedBy);
+}
+
+/** Withdrawals also void early no-shows. The caller merges notices with the other outcomes. */
+export async function closeBookings(
+  tx: Tx,
+  closings: readonly Closing[],
+  actor: Actor,
+): Promise<{ changed: ChangedBooking[]; events: NotifyEvent[] }> {
+  const changed = await closeRows(tx, closings, actor.userId);
+  const missed = changed.filter((b) => b.was_no_show);
+  if (!missed.length) return { changed, events: [] };
+
+  // A room-wide revocation discovers affected users only after locking the bookings.
+  // Never wait in reverse lock order: a busy applicant rolls the whole operation back.
+  const users = [...new Set(missed.map((b) => b.user_id))];
+  await tx.query(sql`
+    select id from users where id = any(${sql.param(users)}::uuid[])
+    order by id for no key update nowait`);
+  const { events, audits } = await voidStrikes(
+    tx,
+    missed.map((b) => b.id),
+    actor.userId,
+    await tx.now(),
+  );
+  await audit(tx, actor, audits);
+  return { changed, events };
 }
 
 export function itemOf(b: ChangedBooking): NotificationItem {

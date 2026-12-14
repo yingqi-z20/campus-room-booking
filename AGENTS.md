@@ -8,12 +8,12 @@
 
 ## Local Development and Build
 
-For local development, use Node.js 24 (24.11+), pnpm 11.28.8, and PostgreSQL 18. From the repository root, install dependencies and prepare the default local database.
+For local development, use Node.js 24 (24.11+), pnpm 11.28.8, and PostgreSQL 18 with ICU, `btree_gist`, and `pg_trgm` available. From the repository root, install dependencies and prepare the default local database. Copy the example environment file only on first setup.
 
 ```sh
 pnpm install --frozen-lockfile
 createdb -h localhost -T template0 -E UTF8 rooms_dev
-cp .env.example .env
+test -f .env || cp .env.example .env
 pnpm db:migrate
 ```
 
@@ -24,15 +24,17 @@ pnpm db:migrate
 
 ## Coding Style and Naming
 
-Use strict TypeScript and two-space indentation. Mark type-only imports with `type` and include file extensions on relative imports. Use kebab-case filenames and PascalCase React components, as in `room-photos.tsx` and `RoomPhotos`. Keep Chinese and English feature text together in `messages.ts`.
+Use strict TypeScript and two-space indentation. Mark type-only imports with `type` and include file extensions on relative imports. Use kebab-case filenames and PascalCase React components, as in `room-photos.tsx` and `RoomPhotos`. Keep Chinese and English feature text together in `messages.ts` or the relevant catalog under `features/admin/messages/`.
 
-Prettier uses single quotes and a 100-column print width. Run `pnpm format:check`, `pnpm lint` (ESLint), and `pnpm typecheck` before submitting.
+Prettier uses single quotes and a 100-column print width. Run `pnpm format:check`, `pnpm docs:check`, `pnpm lint` (ESLint), and `pnpm typecheck` before submitting.
 
 ## Testing
 
+Before running `pnpm test` or `pnpm e2e`, export `TEST_DATABASE_URL` in the shell for a dedicated PostgreSQL instance where the tests can create and drop databases. The test runners read the process environment and default to localhost. Independent runs on the same instance can **force-drop databases in use**. Check the [database names and parallel run limits](README.md#测试和检查) first. Reserve a separate database for `pnpm capacity` via `CAPACITY_DATABASE_URL`.
+
 Run `pnpm test` for Vitest. Place `*.test.ts` files in each app’s or the identity provider’s `test/` directory, or beside shared code under `packages/shared/src/`. CI checks that tests pass, with no minimum coverage percentage.
 
-For integration and browser tests, export `TEST_DATABASE_URL` in your shell for a dedicated PostgreSQL instance where tests can create and drop databases. Put Playwright tests in `e2e/specs/*.spec.ts`. Install Chromium once with `pnpm exec playwright install chromium`, then run `pnpm e2e` for desktop and phone viewports.
+Put Playwright tests in `e2e/specs/*.spec.ts`. Install Chromium once with `pnpm exec playwright install chromium`, then run `pnpm e2e` for desktop and phone viewports.
 
 ## Commits and Merge Requests
 

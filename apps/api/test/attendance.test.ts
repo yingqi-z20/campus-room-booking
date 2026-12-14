@@ -5,6 +5,7 @@ import type {
   Restriction,
   RestrictionPage,
   SessionResponse,
+  StatsResponse,
 } from '@rooms/shared/contracts';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from '../src/db/client.ts';
@@ -61,6 +62,28 @@ async function qrToken(roomId: string): Promise<string> {
 }
 
 describe('check-in', () => {
+  it('matches open app check-ins chronologically, one per scan, and prevents withdrawal after check-in', async () => {
+    const roomId = await w.room({ checkin: { mode: 'app', openBefore: 120 } });
+    const user = await signIn(t);
+    const later = await approved(user, roomId, '2026-12-09', 570, 660);
+    const earlier = await approved(user, roomId, '2026-12-09', 480, 570);
+    await t.tdb.setClock('2026-12-08T23:50:00Z');
+    const token = await qrToken(roomId);
+    for (const id of [earlier, later]) {
+      const scan = await user.client.post(`${API}/checkin`, { roomId, token });
+      expect(scan.json<BookingOut>()).toMatchObject({
+        id,
+        checkin: { mode: 'app', attendance: 'checked_in' },
+      });
+    }
+    const res = await user.client.post(`${API}/bookings/cancel`, { ids: [earlier, later] });
+    expect(res.json<ItemResults>().results.map((r) => r.code)).toEqual([
+      'NOT_CANCELLABLE',
+      'NOT_CANCELLABLE',
+    ]);
+    expect((await decide(w.school.client, 'revoke', [earlier], '临时闭馆')).succeeded).toBe(1);
+  });
+
   it('opens the window before the start and closes it after', async () => {
     const room = await w.room({ checkin: { mode: 'app' } });
     const other = await w.room({ checkin: { mode: 'app' } });
@@ -137,6 +160,122 @@ describe('check-in', () => {
 });
 
 describe('no-shows and restrictions', () => {
+  it('voids an early no-show on withdrawal, lifting only the linked automatic restriction', async () => {
+    const room = await w.room({ checkin: { mode: 'app' } });
+    const user = await signIn(t);
+    const ids: string[] = [];
+    for (const day of ['2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11']) {
+      ids.push(await approved(user, room, day, 480, 570));
+    }
+    const last = ids[3] as string;
+    await t.tdb.setClock('2026-12-10T23:50:00Z');
+    const correct = () =>
+      w.school.client.post(`${API}/admin/bookings/attendance`, {
+        ids,
+        attendance: 'no_show',
+        note: '现场点名',
+      });
+    expect((await correct()).json<ItemResults>().succeeded).toBe(4);
+    const record = async () =>
+      (await user.client.get(`${API}/me/attendance`)).json<AttendanceRecord>();
+    expect((await record()).restrictions).toMatchObject([{ source: 'auto', active: true }]);
+    const manual = await w.school.client.post(`${API}/admin/restrictions`, {
+      userId: user.userId,
+      days: 1,
+      note: '独立的手动限制',
+    });
+    expect(manual.statusCode).toBe(200);
+    const cancel = await user.client.post(`${API}/bookings/cancel`, { ids });
+    expect(cancel.json<ItemResults>().results.map((r) => r.code)).toEqual([
+      'NOT_CANCELLABLE',
+      'NOT_CANCELLABLE',
+      'NOT_CANCELLABLE',
+      null,
+    ]);
+    expect((await user.client.get(`${API}/bookings/${last}`)).json<BookingOut>()).toMatchObject({
+      status: 'cancelled',
+      checkin: { mode: 'none', attendance: null, checkedInAt: null },
+    });
+    const after = await record();
+    // Three strikes still meet the threshold, but only a new strike can trigger re-evaluation.
+    expect(after).toMatchObject({ counting: 3, allTime: { noShows: 3, voidedNoShows: 1 } });
+    expect(after.restrictions.find((r) => r.source === 'auto')?.active).toBe(false);
+    expect(after.restrictions.find((r) => r.source === 'manual')?.active).toBe(true);
+    expect((await notificationsOf(t, user.userId)).at(-1)).toMatchObject({
+      type: 'restriction_lifted',
+      payload: { reason: 'strike_voided' },
+    });
+    expect((await correct()).json<ItemResults>().results[3]?.code).toBe('CHECKIN_NOT_REQUIRED');
+    expect((await record()).counting).toBe(3);
+    expect((await record()).allTime).toEqual(after.allTime);
+  });
+
+  it('rolls back a revocation when the applicant is busy, then voids the strike on retry', async () => {
+    const room = await w.room({ checkin: { mode: 'app' } });
+    const user = await signIn(t);
+    const id = await approved(user, room, '2026-12-09', 480, 570);
+    await t.tdb.setClock('2026-12-08T23:50:00Z');
+    const correction = await w.school.client.post(`${API}/admin/bookings/attendance`, {
+      ids: [id],
+      attendance: 'no_show',
+      note: '现场点名',
+    });
+    expect(correction.json<ItemResults>().succeeded).toBe(1);
+    await t.ctx.db.tx(async (tx) => {
+      await tx.query(sql`select id from users where id = ${user.userId} for no key update`);
+      const res = await w.school.client.post(`${API}/admin/bookings/decide`, {
+        action: 'revoke',
+        ids: [id],
+        note: '临时闭馆',
+      });
+      expect(errorCode(res)).toBe('BUSY');
+      expect(await tx.one(sql`select status, attendance from bookings where id = ${id}`)).toEqual({
+        status: 'approved',
+        attendance: 'no_show',
+      });
+    });
+    expect((await decide(w.school.client, 'revoke', [id], '临时闭馆')).succeeded).toBe(1);
+    expect((await user.client.get(`${API}/me/attendance`)).json<AttendanceRecord>()).toMatchObject({
+      counting: 0,
+      strikes: [{ bookingId: id, voided: true }],
+    });
+  });
+
+  it('excludes legacy withdrawn bookings from attendance and lets managers excuse old strikes', async () => {
+    const room = await w.room({ checkin: { mode: 'app' } });
+    const manager = await signIn(t, { grants: [room] });
+    const user = await signIn(t);
+    const id = await approved(user, room, '2026-12-08', 480, 570);
+    await t.tdb.setClock('2026-12-07T23:50:00Z');
+    const correct = async (who: SignedIn, attendance: string) => {
+      const res = await who.client.post(`${API}/admin/bookings/attendance`, {
+        ids: [id],
+        attendance,
+        note: '现场核实',
+      });
+      return res.json<ItemResults>().results[0]?.code;
+    };
+    expect(await correct(manager, 'no_show')).toBeNull();
+    // Simulate an earlier version which only changed the booking status.
+    await t.ctx.db.query(sql`update bookings set status = 'cancelled', outcome_reason = 'user'
+      where id = ${id}`);
+    const stats = async () => {
+      const res = await manager.client.get(`${API}/admin/stats?from=2026-12-08&to=2026-12-08`);
+      return res.json<StatsResponse>().totals.attendance;
+    };
+    const empty = { checkedIn: 0, noShow: 0, excused: 0 };
+    expect(await stats()).toEqual(empty);
+    expect(await correct(user, 'excused')).toBe('FORBIDDEN');
+    expect(await correct(manager, 'checked_in')).toBe('CHECKIN_NOT_REQUIRED');
+    expect(await correct(manager, 'excused')).toBeNull();
+    expect(await correct(manager, 'no_show')).toBe('CHECKIN_NOT_REQUIRED');
+    expect(await stats()).toEqual(empty);
+    expect((await user.client.get(`${API}/me/attendance`)).json<AttendanceRecord>()).toMatchObject({
+      counting: 0,
+      strikes: [{ bookingId: id, voided: true }],
+    });
+  });
+
   it('records no-shows when the window closes and restricts repeat offenders', async () => {
     const room = await w.room({ checkin: { mode: 'app' } });
     const user = await signIn(t);

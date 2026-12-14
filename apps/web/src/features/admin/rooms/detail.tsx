@@ -582,7 +582,7 @@ function QrCard({ room }: { room: AdminRoomDetail }) {
   return (
     <Card title={t('roomAdmin.detail.qr')}>
       <p className="mb-3 text-sm leading-relaxed text-muted">
-        {room.checkin.mode === 'qr' ? t('roomAdmin.detail.qrHint') : t('roomAdmin.detail.qrUnused')}
+        {t(`roomAdmin.detail.qrHint.${room.checkin.mode}`)}
       </p>
       <img
         src={src}

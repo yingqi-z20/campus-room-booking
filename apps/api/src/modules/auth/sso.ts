@@ -2,6 +2,7 @@ import * as oidc from 'openid-client';
 import type { Logger } from 'pino';
 import type { SsoConfig } from '../../config.ts';
 import { AppError } from '../../lib/errors.ts';
+import { sha256Hex } from '../../lib/ids.ts';
 
 export interface SsoChecks {
   state: string;
@@ -110,6 +111,7 @@ const emailClaim = (value: string | null) => (value && EMAIL.test(value) ? value
 export class SsoClient {
   readonly provider: string;
   private configuration: Promise<oidc.Configuration> | null = null;
+  private readonly binding: string;
   private readonly cfg: SsoConfig;
   private readonly log: Logger;
 
@@ -120,6 +122,28 @@ export class SsoClient {
       cfg.mode === 'oidc'
         ? `oidc:${cfg.issuer?.href ?? ''}`
         : `oauth2:${cfg.endpoints?.authorization.origin ?? ''}`;
+    // Account keys stay stable across client changes. Cookies have a narrower scope:
+    // even two OAuth clients on one origin can use different directories.
+    this.binding = sha256Hex(
+      JSON.stringify([
+        cfg.mode,
+        cfg.issuer?.href,
+        cfg.internalIssuer?.href,
+        cfg.endpoints?.authorization.href,
+        cfg.endpoints?.token.href,
+        cfg.endpoints?.userinfo.href,
+        cfg.clientId,
+        cfg.callbackUrl,
+        cfg.claims.username,
+        cfg.claims.subject,
+        cfg.mode === 'oauth2' ? cfg.oauth2SubjectType : null,
+      ]),
+    );
+  }
+
+  /** A pending login or session must resolve under the same SSO configuration that issued it. */
+  cookieHash(purpose: 'login' | 'session', token: string): string {
+    return sha256Hex(`${this.binding}:${purpose}:${token}`);
   }
 
   get label(): SsoConfig['label'] {

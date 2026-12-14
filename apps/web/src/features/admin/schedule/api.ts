@@ -11,6 +11,7 @@ import { bookingKeys } from '../../booking/api.ts';
 import { notificationKeys } from '../../notifications/api.ts';
 import { roomKeys } from '../../rooms/api.ts';
 import type { Impact } from '../rooms/api.ts';
+import { useRestrictionsChanged } from '../users/api.ts';
 
 const templateKeys = { all: ['templates'] as const };
 
@@ -58,13 +59,15 @@ export function usePlanSchedule() {
 
 export function useApplySchedule() {
   const qc = useQueryClient();
+  const restrictionsChanged = useRestrictionsChanged();
   return useMutation({
     mutationFn: (body: ScheduleApplyRequest) => api.post<Impact>('/admin/schedule/apply', body),
     meta: { quietErrors: true },
-    onSuccess: () => {
+    onSuccess: (impact) => {
       void qc.invalidateQueries({ queryKey: roomKeys.all });
       void qc.invalidateQueries({ queryKey: bookingKeys.all });
       void qc.invalidateQueries({ queryKey: notificationKeys.all });
+      if (impact.revoked > 0) restrictionsChanged();
     },
   });
 }
