@@ -1,6 +1,6 @@
 import type { ApprovalItem } from '@rooms/shared/contracts';
-import { Check, X } from 'lucide-react';
-import { useState } from 'react';
+import { Check, Shuffle, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { useFormat } from '../../i18n/format.ts';
 import { useI18n } from '../../i18n/index.ts';
@@ -21,6 +21,7 @@ import { Checkbox, Input, RowCheckbox } from '../../ui/field.tsx';
 import { Card, EmptyState, ErrorState, Loading, PageHeader } from '../../ui/layout.tsx';
 import { Pager } from '../../ui/table.tsx';
 import { useApprovals, useDecide } from './api.ts';
+import { LotteryDialog } from './approval-lottery.tsx';
 import { RoomCombobox } from './room-combobox.tsx';
 import { useReportResults } from './shared.ts';
 
@@ -30,6 +31,7 @@ type Pending = { action: 'approve' | 'reject'; ids: readonly string[] };
 
 export function ApprovalsPage() {
   const { t } = useI18n();
+  const [lottery, setLottery] = useState<ApprovalItem[] | null>(null);
   useTitle(t('approvals.title'));
   const [params, patch] = useSearchPatch();
   const roomParam = params.get('roomId');
@@ -84,9 +86,11 @@ export function ApprovalsPage() {
         <ApprovalList
           query={{ roomId: roomId ?? undefined, from, to, page, pageSize: PAGE_SIZE }}
           filtered={filtered}
+          onLottery={setLottery}
           onPage={(p) => patch({ page: p === 1 ? null : String(p) })}
         />
       </Card>
+      {lottery && <LotteryDialog chosen={lottery} onClose={() => setLottery(null)} />}
     </>
   );
 }
@@ -94,6 +98,7 @@ export function ApprovalsPage() {
 function ApprovalList({
   query,
   filtered,
+  onLottery,
   onPage,
 }: {
   query: {
@@ -104,6 +109,7 @@ function ApprovalList({
     pageSize: number;
   };
   filtered: boolean;
+  onLottery: (chosen: ApprovalItem[]) => void;
   onPage: (page: number) => void;
 }) {
   const { t } = useI18n();
@@ -113,10 +119,20 @@ function ApprovalList({
   const selection = useViewSelection(JSON.stringify(query));
   const [pending, setPending] = useState<Pending | null>(null);
 
-  if (list.isPending) return <Loading />;
+  // A draw can remove several pages at once. Only use the refreshed count for this view.
+  const lastPage =
+    list.isSuccess && !list.isPlaceholderData && !list.isFetching
+      ? Math.max(1, Math.ceil(list.data.total / query.pageSize))
+      : query.page;
+  useEffect(() => {
+    if (query.page > lastPage) onPage(lastPage);
+  }, [query.page, lastPage, onPage]);
+
+  if (list.isPending || query.page > lastPage) return <Loading />;
   if (list.isError) return <ErrorState error={list.error} onRetry={() => void list.refetch()} />;
   const { items, total } = list.data;
   if (items.length === 0) {
+    if (list.isPlaceholderData) return <Loading />;
     return <EmptyState title={filtered ? t('approvals.emptyFiltered') : t('approvals.empty')} />;
   }
 
@@ -167,6 +183,18 @@ function ApprovalList({
               onClick={() => setPending({ action: 'reject', ids: chosen.map((b) => b.id) })}
             >
               {t('approvals.rejectSelected')}
+            </Button>
+            <Button
+              size="sm"
+              icon={<Shuffle className="size-4" aria-hidden />}
+              disabled={
+                decide.isPending ||
+                list.isPlaceholderData ||
+                !chosen.some((b) => !b.conflict && b.competing > 0)
+              }
+              onClick={() => onLottery(chosen)}
+            >
+              {t('approvals.lottery')}
             </Button>
           </div>
         ) : null}

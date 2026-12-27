@@ -661,6 +661,13 @@ function useSummary() {
           effects();
         }
     }
+    if (family === 'booking' && str(d.drawId)) {
+      const group = num(d.group);
+      const rank = num(d.rank);
+      const size = num(d.size);
+      if (group && rank && size) push(t('audit.summary.lottery', { group, rank, size }));
+      else if (d.result === 'superseded') push(t('audit.summary.displaced'));
+    }
     const note = str(d.note);
     if (note) push(t('audit.summary.note', { note }));
     return parts;

@@ -226,6 +226,36 @@ export type ApprovalItem = z.infer<typeof ApprovalItem>;
 export const ApprovalPage = pageOf(ApprovalItem);
 export type ApprovalPage = z.infer<typeof ApprovalPage>;
 
+// Only the selected starting points are limited by IdsRequest. A conflict group can span pages.
+export const LotteryEntry = BookingOut.pick({
+  id: true,
+  room: true,
+  day: true,
+  start: true,
+  end: true,
+  applicant: true,
+  attendees: true,
+});
+export type LotteryEntry = z.infer<typeof LotteryEntry>;
+export const LotteryPlan = z.object({
+  token: z.string(),
+  groups: z.array(z.array(LotteryEntry).min(2)),
+  /** Not in the draw, but may overlap a winner. Listed once across the entire batch. */
+  affected: z.array(LotteryEntry),
+  /** Selected requests with no eligible conflict, or no longer available. */
+  skipped: z.array(Id),
+});
+export type LotteryPlan = z.infer<typeof LotteryPlan>;
+export const LotteryApplyRequest = IdsRequest.extend({ token: z.string().min(1).max(200) });
+export type LotteryApplyRequest = z.infer<typeof LotteryApplyRequest>;
+export const LotteryResult = z.object({
+  drawId: Id,
+  /** Same order as the preview. */
+  groups: z.array(z.object({ approved: z.array(Id), rejected: z.array(Id) })),
+  superseded: z.array(Id),
+});
+export type LotteryResult = z.infer<typeof LotteryResult>;
+
 export const AdminBookingsQuery = PageQuery.extend({
   roomId: Id.optional(),
   status: QueryList(BookingStatus, 6).optional(),

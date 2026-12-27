@@ -10,6 +10,9 @@ import type {
   CatalogUsage,
   DecideRequest,
   ItemResults,
+  LotteryApplyRequest,
+  LotteryPlan,
+  LotteryResult,
   MailTestRequest,
   ModerateRequest,
   RoomStatsPage,
@@ -80,6 +83,35 @@ export function useDecide() {
   return useMutation({
     mutationFn: (body: DecideRequest) => api.post<ItemResults>('/admin/bookings/decide', body),
     onSuccess: changed,
+  });
+}
+
+/** Keep the preview the reviewer saw until they close it or a stale confirmation refreshes it. */
+export function useLotteryPlan(ids: string[]) {
+  return useQuery({
+    queryKey: ['lottery', ids],
+    queryFn: ({ signal }) =>
+      api.post<LotteryPlan>('/admin/bookings/lottery/plan', { ids }, undefined, signal),
+    gcTime: 0,
+    staleTime: Infinity,
+    retry: false,
+  });
+}
+
+export function useApplyLottery() {
+  const changed = useBookingsChanged();
+  const qc = useQueryClient();
+  return useMutation({
+    // Never queue a confirmation for automatic submission on reconnect.
+    networkMode: 'always',
+    mutationFn: (body: LotteryApplyRequest) =>
+      api.post<LotteryResult>('/admin/bookings/lottery/apply', body),
+    meta: { quietErrors: true },
+    onSettled: () => {
+      changed();
+      void qc.invalidateQueries({ queryKey: adminKeys.audit });
+      void qc.invalidateQueries({ queryKey: adminKeys.stats });
+    },
   });
 }
 

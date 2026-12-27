@@ -9,6 +9,9 @@ import {
   Id,
   IdsRequest,
   ItemResults,
+  LotteryApplyRequest,
+  LotteryPlan,
+  LotteryResult,
   MyBookingsQuery,
   PreviewRequest,
   PreviewResponse,
@@ -26,6 +29,7 @@ import { openAttachment } from '../files/attachments.ts';
 import { uploadedFile } from '../files/uploads.ts';
 import { bookingAttachment, stageBookingAttachment } from './attachments.ts';
 import { decideBookings } from './decide.ts';
+import { applyLottery, planLottery } from './lottery.ts';
 import { adminBookings, approvalQueue, getBooking, myBookings } from './queries.ts';
 import { cancelBookings, previewBooking, submitBooking } from './submit.ts';
 
@@ -104,6 +108,16 @@ export function bookingRoutes(ctx: AppContext): FastifyPluginAsyncZod {
       '/admin/approvals',
       { schema: { querystring: ApprovalQuery, response: { 200: ApprovalPage } } },
       async (req) => approvalQueue(ctx.db, requireAuth(req).user.id, req.query),
+    );
+    app.post(
+      '/admin/bookings/lottery/plan',
+      { schema: { body: IdsRequest, response: { 200: LotteryPlan } } },
+      async (req) => planLottery(ctx, actorOf(req), req.body.ids),
+    );
+    app.post(
+      '/admin/bookings/lottery/apply',
+      { schema: { body: LotteryApplyRequest, response: { 200: LotteryResult } } },
+      async (req) => applyLottery(ctx, actorOf(req), req.body),
     );
     app.post(
       '/admin/bookings/decide',

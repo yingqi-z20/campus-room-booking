@@ -1,8 +1,9 @@
-import { overlaps, type Span } from '@rooms/shared';
+import type { Span } from '@rooms/shared';
 import { sql, type Tx } from '../../db/client.ts';
 import { loadScheduleBook } from '../schedule/book.ts';
 import {
   arbitrate,
+  isOccupied,
   spanKey,
   type ApproveFailure,
   type ArbiterRoom,
@@ -20,21 +21,10 @@ export interface ApprovalOutcome {
   failures: Map<string, ApproveFailure>;
 }
 
-/** Approved spans on the given room-days. */
-export async function approvedSpans(
-  tx: Tx,
-  pairs: readonly { room_id: string; day: string }[],
-): Promise<Map<string, Span[]>> {
+type BookingSpan = Pick<PendingCandidate, 'room_id' | 'day' | 'start_min' | 'end_min'>;
+
+export function spansByRoomDay(rows: readonly BookingSpan[]) {
   const map = new Map<string, Span[]>();
-  if (pairs.length === 0) return map;
-  const rows = await tx.query<{ room_id: string; day: string; start_min: number; end_min: number }>(
-    sql`
-      select b.room_id, b.day, b.start_min, b.end_min from bookings b
-      join unnest(${sql.param(pairs.map((p) => p.room_id))}::uuid[],
-                  ${sql.param(pairs.map((p) => p.day))}::date[]) as k(room_id, day)
-        on b.room_id = k.room_id and b.day = k.day
-      where b.status = 'approved'`,
-  );
   for (const r of rows) {
     const key = spanKey(r.room_id, r.day);
     const list = map.get(key) ?? [];
@@ -44,7 +34,24 @@ export async function approvedSpans(
   return map;
 }
 
-const uniquePairs = (rows: readonly { room_id: string; day: string }[]) => {
+/** Approved spans on the given room-days. */
+export async function approvedSpans(
+  tx: Tx,
+  pairs: readonly { room_id: string; day: string }[],
+): Promise<Map<string, Span[]>> {
+  if (pairs.length === 0) return new Map();
+  const rows = await tx.query<BookingSpan>(
+    sql`
+      select b.room_id, b.day, b.start_min, b.end_min from bookings b
+      join unnest(${sql.param(pairs.map((p) => p.room_id))}::uuid[],
+                  ${sql.param(pairs.map((p) => p.day))}::date[]) as k(room_id, day)
+        on b.room_id = k.room_id and b.day = k.day
+      where b.status = 'approved'`,
+  );
+  return spansByRoomDay(rows);
+}
+
+export const uniquePairs = (rows: readonly { room_id: string; day: string }[]) => {
   const seen = new Map<string, { room_id: string; day: string }>();
   for (const r of rows) seen.set(spanKey(r.room_id, r.day), { room_id: r.room_id, day: r.day });
   return [...seen.values()];
@@ -96,12 +103,7 @@ export async function approveInOrder(
   );
 
   // Pending requests overlapping what was just approved can never be approved now.
-  const fresh = new Map<string, Span[]>();
-  for (const b of approve) {
-    const key = spanKey(b.room_id, b.day);
-    fresh.set(key, [...(fresh.get(key) ?? []), { start: b.start_min, end: b.end_min }]);
-  }
-  const blocking = options.supersedeAll ? existing : fresh;
+  const blocking = options.supersedeAll ? existing : spansByRoomDay(approve);
   const approvedIds = new Set(approve.map((b) => b.id));
   const competitors = await tx.query<PendingCandidate>(sql`
     select ${PENDING_COLUMNS} from bookings b
@@ -109,13 +111,7 @@ export async function approveInOrder(
                 ${sql.param(pairs.map((p) => p.day))}::date[]) as k(room_id, day)
       on b.room_id = k.room_id and b.day = k.day
     where b.status = 'pending'`);
-  const losers = competitors.filter(
-    (c) =>
-      !approvedIds.has(c.id) &&
-      (blocking.get(spanKey(c.room_id, c.day)) ?? []).some((s) =>
-        overlaps(s, { start: c.start_min, end: c.end_min }),
-      ),
-  );
+  const losers = competitors.filter((c) => !approvedIds.has(c.id) && isOccupied(c, blocking));
   const superseded = await closePending(
     tx,
     losers.map((l) => ({ id: l.id, status: 'rejected', reason: 'superseded', note: null })),
