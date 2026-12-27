@@ -12,6 +12,7 @@ import type {
   PreviewRow,
   SubmitRequest,
 } from '@rooms/shared/contracts';
+import type { SQL } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { AppContext } from '../../context.ts';
 import { sql, type Tx } from '../../db/client.ts';
@@ -21,6 +22,7 @@ import { sha256Hex, uuidv7 } from '../../lib/ids.ts';
 import { allowedRooms } from '../access/access.ts';
 import { audit } from '../audit/audit.ts';
 import { notify } from '../notifications/notify.ts';
+import { runDirect, type RunBooking } from './admission.ts';
 import { PENDING_COLUMNS } from './approvals.ts';
 import type { PendingCandidate } from './arbiter.ts';
 import { spanKey } from './arbiter.ts';
@@ -33,7 +35,7 @@ import {
   outcomeEvents,
   type ChangedBooking,
 } from './engine.ts';
-import { evaluateRows, type EvaluatedRow } from './evaluate.ts';
+import { evaluateRows, stampOf, type EvaluatedRow } from './evaluate.ts';
 
 function normalized(rows: readonly Candidate[]): Candidate[] {
   try {
@@ -77,11 +79,23 @@ export async function previewBooking(
   ctx: AppContext,
   userId: string,
   input: z.output<typeof PreviewRequest>,
+  beforeBegin?: () => void,
 ): Promise<PreviewResponse> {
   const rows = normalized(input.rows);
-  const now = (await ctx.db.one<{ now: Date }>(sql`select app_now() as now`))?.now ?? new Date();
-  const c = await loadEvalContext(ctx.db, ctx.config.campusTz, userId, rows, input.attendees, now);
-  return summarize(evaluateRows(rows, c));
+  // Charge one connection per preview even though the evaluator requests several reads.
+  return ctx.db.readSnapshot(async (q) => {
+    const clock = await q.one<{ now: Date }>(sql`select app_now() as now`);
+    if (!clock) throw new Error('app_now() returned no row');
+    const c = await loadEvalContext(
+      q,
+      ctx.config.campusTz,
+      userId,
+      rows,
+      input.attendees,
+      clock.now,
+    );
+    return summarize(evaluateRows(rows, c));
+  }, beforeBegin);
 }
 
 type SubmitInput = z.output<typeof SubmitRequest>;
@@ -97,26 +111,50 @@ function requestHash(input: SubmitInput): string {
   return sha256Hex(JSON.stringify(parts));
 }
 
-async function replay(
+/** Piggyback a read on each replay check. An existing key always takes precedence. */
+async function replay<T>(
   q: Pick<Tx, 'one'>,
   userId: string,
   key: string,
   hash: string,
-): Promise<BatchResult | null> {
-  const batch = await q.one<{ request_hash: string; result: BatchResult }>(sql`
-    select request_hash, result from booking_batches
-    where user_id = ${userId} and idempotency_key = ${key}`);
-  if (!batch) return null;
-  if (batch.request_hash !== hash) throw new AppError('IDEMPOTENCY_MISMATCH');
-  return batch.result;
+  probe: SQL<T>,
+) {
+  const row = await q.one<{
+    request_hash: string | null;
+    result: BatchResult | null;
+    probe: T;
+  }>(sql`
+    select b.request_hash, b.result, p.probe from (select ${probe} as probe) p
+    left join booking_batches b on b.user_id = ${userId} and b.idempotency_key = ${key}`);
+  if (!row) throw new Error('Batch lookup returned no row');
+  if (row.request_hash !== null && row.request_hash !== hash)
+    throw new AppError('IDEMPOTENCY_MISMATCH');
+  return row;
+}
+
+/** A positive probe only permits a fresh, read-only conflict evaluation. */
+function occupiedAt(userId: string, input: SubmitInput): SQL<Date | null> {
+  const [r] = input.rows;
+  if (
+    !r ||
+    input.rows.length !== 1 ||
+    input.attachmentId ||
+    input.onlyAvailable ||
+    r.stamp !== stampOf(userId, r, 'auto')
+  )
+    return sql`null::timestamptz`;
+  return sql`(select app_now() from bookings
+    where room_id = ${r.roomId} and day = ${r.day} and status = 'approved'
+      and start_min < ${r.end} and end_min > ${r.start} limit 1)`;
 }
 
 /** A row bypassed a room's rules, and the applicant no longer manages that room. */
 class ExemptionLost extends Error {}
 
 /**
- * Submits a batch. Protocol: replay without a transaction → lock the applicant → replay
- * again → lock all rooms (id order) → evaluate and compare stamps → reject the requests
+ * Submits a batch. Protocol: replay and classify → wait without a connection → lock the
+ * applicant → replay again and check for a confirmed single-slot conflict → lock all
+ * rooms (id order) → evaluate and compare stamps → reject the requests
  * that auto-approved rows displace → lock and check the staged attachment, if any →
  * insert every row in one statement → audit and notify → check once more that the
  * applicant still manages the rooms whose rules their rows bypassed → commit. If not,
@@ -126,20 +164,69 @@ export async function submitBooking(
   ctx: AppContext,
   actor: Actor,
   input: SubmitInput,
+  run: RunBooking = runDirect,
 ): Promise<BatchResult> {
   const hash = requestHash(input);
-  const replayed = await replay(ctx.db, actor.userId, input.idempotencyKey, hash);
-  if (replayed) return replayed;
+  const ids = [...new Set(input.rows.map((r) => r.roomId))];
+  // Classify the entire batch, including rows that onlyAvailable may later skip.
+  // Do not trust a preview stamp for priority or hold a connection while waiting.
+  const hasManual = sql<boolean>`exists(
+    select from rooms where id = any(${sql.param(ids)}::uuid[]) and approval_mode = 'manual'
+  )`;
+  const { result, probe: manual } = await run('classify', (check) =>
+    replay(ctx.db.withCheckoutCheck(check), actor.userId, input.idempotencyKey, hash, hasManual),
+  );
+  if (result) return result;
+  return run(manual ? 'manual' : 'auto', (beforeBegin) =>
+    writeBooking(ctx, actor, input, hash, beforeBegin),
+  );
+}
 
-  const submitted = ctx.db.tx(async (tx) => {
+async function writeBooking(
+  ctx: AppContext,
+  actor: Actor,
+  input: SubmitInput,
+  hash: string,
+  beforeBegin: () => void,
+) {
+  const write = async (tx: Tx) => {
     const user = await tx.one<{ enabled: boolean }>(
       sql`select enabled from users where id = ${actor.userId} for no key update`,
     );
     if (!user?.enabled) throw new AppError('ACCOUNT_DISABLED');
-    const again = await replay(tx, actor.userId, input.idempotencyKey, hash);
+    const { result: again, probe: occupied } = await replay(
+      tx,
+      actor.userId,
+      input.idempotencyKey,
+      hash,
+      occupiedAt(actor.userId, input),
+    );
     if (again) return again;
 
     const rows = normalized(input.rows);
+    if (occupied) {
+      // Never cache tx.now() before the room locks. Cancellation or a mode change
+      // may require us to fall through and evaluate again after waiting for them.
+      const c = await loadEvalContext(
+        tx,
+        ctx.config.campusTz,
+        actor.userId,
+        rows,
+        input.attendees,
+        occupied,
+      );
+      const evaluated = evaluateRows(rows, c);
+      const [row] = evaluated;
+      if (
+        row &&
+        c.rooms.get(row.roomId)?.rules.approvalMode === 'auto' &&
+        row.stamp !== input.rows[0]?.stamp &&
+        row.reasons.some((r) => r.code === 'CONFLICT_APPROVED')
+      ) {
+        ctx.metrics.bookingEarlyConflicts.inc();
+        throw new AppError('STALE_PREVIEW', { data: summarize(evaluated) });
+      }
+    }
     const roomIds = [...new Set(rows.map((r) => r.roomId))].sort();
     await tx.query(sql`
       select id from rooms where id = any(${sql.param(roomIds)}::uuid[])
@@ -293,8 +380,8 @@ export async function submitBooking(
       throw new ExemptionLost();
     }
     return result;
-  });
-  return submitted.catch(async (err: unknown) => {
+  };
+  return ctx.db.tx(write, { beforeBegin }).catch(async (err: unknown) => {
     if (!(err instanceof ExemptionLost)) throw err;
     const rows = input.rows.map(({ roomId, day, start, end }) => ({ roomId, day, start, end }));
     const fresh = await previewBooking(ctx, actor.userId, { rows, attendees: input.attendees });

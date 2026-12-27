@@ -5,7 +5,7 @@ import {
   isResponseSerializationError,
 } from 'fastify-type-provider-zod';
 import { AppError } from '../lib/errors.ts';
-import { discardRejectedUpload } from './request.ts';
+import { closeUnreadBody, discardRejectedUpload } from './request.ts';
 
 function send(
   reply: FastifyReply,
@@ -25,6 +25,11 @@ function statusCode(err: unknown): number | undefined {
 
 export function registerErrorHandling(app: FastifyInstance, maxFileBytes: number): void {
   app.setErrorHandler((err: FastifyError | AppError | Error, req, reply) => {
+    // The session queue and body timers can expire in either order.
+    if (err instanceof AppError && err.code === 'BUSY') {
+      reply.header('retry-after', '1');
+      if (req.routeOptions.config.booking && !req.raw.complete) closeUnreadBody(req, reply);
+    }
     // onRequest checks can reject an upload before the multipart parser marks the request.
     if (req.mediaType === 'multipart/form-data' && reply.getHeader('connection') !== 'close')
       discardRejectedUpload(req.raw, maxFileBytes);

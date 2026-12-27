@@ -35,13 +35,24 @@ export function bookingRoutes(ctx: AppContext): FastifyPluginAsyncZod {
   return async (app) => {
     app.post(
       '/bookings/preview',
-      { schema: { body: PreviewRequest, response: { 200: PreviewResponse } } },
-      async (req) => previewBooking(ctx, requireAuth(req).user.id, req.body),
+      {
+        config: { booking: 'preview' },
+        schema: { body: PreviewRequest, response: { 200: PreviewResponse } },
+      },
+      async (req) => {
+        const { user } = requireAuth(req);
+        return req.runBooking('preview', (beforeBegin) =>
+          previewBooking(ctx, user.id, req.body, beforeBegin),
+        );
+      },
     );
     app.post(
       '/bookings',
-      { schema: { body: SubmitRequest, response: { 200: BatchResult } } },
-      async (req) => submitBooking(ctx, actorOf(req), req.body),
+      {
+        config: { booking: 'submit' },
+        schema: { body: SubmitRequest, response: { 200: BatchResult } },
+      },
+      async (req) => submitBooking(ctx, actorOf(req), req.body, req.runBooking),
     );
     app.post(
       '/bookings/attachments',

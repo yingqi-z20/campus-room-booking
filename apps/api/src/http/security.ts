@@ -5,6 +5,7 @@ import type { AppContext } from '../context.ts';
 import { AppError } from '../lib/errors.ts';
 import { safeEqual } from '../lib/ids.ts';
 import { resolveSession } from '../modules/auth/sessions.ts';
+import { BookingAdmission, runDirect } from '../modules/bookings/admission.ts';
 
 export const CSRF_METHODS = ['post', 'put', 'patch', 'delete'] as const;
 const UNSAFE = new Set(CSRF_METHODS.map((method) => method.toUpperCase()));
@@ -101,6 +102,8 @@ export async function registerSecurity(app: FastifyInstance, ctx: AppContext): P
 
   app.decorateRequest('auth', null);
   app.decorateRequest('locale', ctx.config.defaultLocale);
+  app.decorateRequest('runBooking', runDirect);
+  const admission = new BookingAdmission(ctx.config, ctx.metrics);
 
   const names = cookieNames(ctx);
   const apiPrefix = `${ctx.config.basePath}/api/`;
@@ -110,9 +113,20 @@ export async function registerSecurity(app: FastifyInstance, ctx: AppContext): P
     if (ctx.config.siteNoindex) reply.header('x-robots-tag', 'noindex, nofollow');
     if (!req.url.startsWith(apiPrefix)) return;
     reply.header('cache-control', 'no-store');
+    const endpoint = req.routeOptions.config.booking;
+    if (endpoint) {
+      req.runBooking = admission.enter(endpoint, reply.raw);
+      admission.watchBody(endpoint, reply);
+    }
     const token = req.cookies[names.session];
     if (token) {
-      req.auth = await resolveSession(ctx.db, token, ctx.config.auth.sessionIdleMs, ctx.sso);
+      const auth = await req.runBooking('session', (check) => {
+        const db = endpoint ? ctx.db.withCheckoutCheck(check) : ctx.db;
+        return resolveSession(db, token, ctx.config.auth.sessionIdleMs, ctx.sso);
+      });
+      // The body deadline can send a response while the session query is running.
+      if (reply.sent) return;
+      req.auth = auth;
       if (req.auth) req.locale = req.auth.user.locale;
     }
     if (UNSAFE.has(req.method)) checkCsrf(ctx, req);

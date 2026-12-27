@@ -34,6 +34,11 @@ const EnvSchema = z
 
     DATABASE_URL: z.string().min(1),
     DATABASE_POOL_MAX: z.coerce.number().int().min(2).max(200).default(10),
+    BOOKING_MAX_IN_FLIGHT: z.coerce.number().int().min(1).max(20_000).default(5000),
+    BOOKING_PREVIEW_CONCURRENCY: z.coerce.number().int().min(1).max(200).default(6),
+    BOOKING_SUBMIT_CONCURRENCY: z.coerce.number().int().min(1).max(200).default(6),
+    BOOKING_QUEUE_TIMEOUT_MS: z.coerce.number().int().min(1).max(120_000).default(3000),
+    BOOKING_MANUAL_QUEUE_TIMEOUT_MS: z.coerce.number().int().min(1).max(120_000).default(30_000),
 
     CAMPUS_TZ: z.string().default('Asia/Shanghai').refine(isTimeZone, 'unknown IANA time zone'),
     DEFAULT_LOCALE: z.enum(LOCALES).default('zh-CN'),
@@ -91,6 +96,13 @@ const EnvSchema = z
     LLM_MODEL: z.string().optional(),
   })
   .superRefine((env, ctx) => {
+    if (env.BOOKING_MANUAL_QUEUE_TIMEOUT_MS <= env.BOOKING_QUEUE_TIMEOUT_MS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['BOOKING_MANUAL_QUEUE_TIMEOUT_MS'],
+        message: 'must exceed BOOKING_QUEUE_TIMEOUT_MS',
+      });
+    }
     const need = (key: keyof typeof env, why: string) => {
       if (env[key] === undefined) ctx.addIssue({ code: 'custom', path: [key], message: why });
     };
@@ -195,6 +207,13 @@ export interface AppConfig {
     rateLimitPerMinute: number;
   };
   db: { url: string; poolMax: number };
+  booking: {
+    maxInFlight: number;
+    previewConcurrency: number;
+    submitConcurrency: number;
+    queueTimeoutMs: number;
+    manualQueueTimeoutMs: number;
+  };
   campusTz: string;
   defaultLocale: Locale;
   logLevel: string;
@@ -304,6 +323,13 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       rateLimitPerMinute: env.RATE_LIMIT_PER_MINUTE,
     },
     db: { url: env.DATABASE_URL, poolMax: env.DATABASE_POOL_MAX },
+    booking: {
+      maxInFlight: env.BOOKING_MAX_IN_FLIGHT,
+      previewConcurrency: env.BOOKING_PREVIEW_CONCURRENCY,
+      submitConcurrency: env.BOOKING_SUBMIT_CONCURRENCY,
+      queueTimeoutMs: env.BOOKING_QUEUE_TIMEOUT_MS,
+      manualQueueTimeoutMs: env.BOOKING_MANUAL_QUEUE_TIMEOUT_MS,
+    },
     campusTz: env.CAMPUS_TZ,
     defaultLocale: env.DEFAULT_LOCALE,
     logLevel: env.LOG_LEVEL,

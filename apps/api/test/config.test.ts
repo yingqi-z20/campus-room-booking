@@ -11,6 +11,18 @@ const production = {
 };
 
 describe('configuration', () => {
+  it('requires bounded queues and a longer manual approval wait', () => {
+    expect(() => loadConfig({ ...production, BOOKING_MAX_IN_FLIGHT: '0' })).toThrow(
+      /BOOKING_MAX_IN_FLIGHT/,
+    );
+    expect(() => loadConfig({ ...production, BOOKING_SUBMIT_CONCURRENCY: '-1' })).toThrow(
+      /BOOKING_SUBMIT_CONCURRENCY/,
+    );
+    expect(() => loadConfig({ ...production, BOOKING_MANUAL_QUEUE_TIMEOUT_MS: '3000' })).toThrow(
+      /BOOKING_MANUAL_QUEUE_TIMEOUT_MS/,
+    );
+  });
+
   it.each(['rooms.test', 'https://', 'https://[invalid]'])(
     'reports malformed APP_BASE_URL %s along with other configuration errors',
     (APP_BASE_URL) => {

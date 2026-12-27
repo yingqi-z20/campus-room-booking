@@ -211,16 +211,23 @@ docker compose exec -T api sh -c 'printf "Authorization: Bearer %s\n" "$METRICS_
 
 没设令牌时 `/metrics` 返回 404，令牌不对返回 401。Prometheus 在别的机器上时，要让它能访问 api 的端口（例如把 `API_PUBLISH` 设为内网地址，再用防火墙只放行采集器），不要经过对外的入口。
 
-| 指标                                       | 含义                                                             |
-| ------------------------------------------ | ---------------------------------------------------------------- |
-| `rooms_http_request_duration_seconds`      | 请求耗时直方图，按 `method`、`route`、`status`                   |
-| `rooms_db_pool_total`、`_idle`、`_waiting` | 数据库连接池：总数、空闲、排队等连接的请求                       |
-| `rooms_db_tx_retries`                      | 因死锁或序列化冲突重试的事务数                                   |
-| `rooms_db_tx_busy`                         | 因锁等待超时、语句超时或重试用尽而失败（返回"系统繁忙"）的事务数 |
-| `rooms_db_invariant_violations`            | 数据库约束兜住的不一致（如重复批准的预约），应当一直是 0         |
-| `rooms_process_*`、`rooms_nodejs_*`        | Node 进程的内存、CPU、事件循环延迟、垃圾回收                     |
+| 指标                                             | 含义                                                                                                              |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `rooms_http_request_duration_seconds`            | 请求耗时直方图，按 `method`、`route`、`status` 分组，最大有限桶为 180 秒                                          |
+| `rooms_db_pool_total`、`_idle`、`_waiting`       | 数据库连接池：总数、空闲、排队等连接的请求                                                                        |
+| `rooms_db_pool_timeouts`                         | 取连接时在池内排队超时的累计次数，包括普通查询和事务                                                              |
+| `rooms_booking_waiting`、`rooms_booking_running` | 各阶段正在排队和执行的请求数                                                                                      |
+| `rooms_booking_wait_seconds`                     | 各阶段在预约队列中的等待时间直方图，含超时和断连前的等待时间，最大有限桶为 125 秒                                 |
+| `rooms_booking_rejected_total`                   | 按阶段和原因统计在途已满（`full`）、请求体读取超时（`body_timeout`）、排队超时（`timeout`）和断连（`disconnect`） |
+| `rooms_booking_early_conflicts_total`            | 在锁资源前确认占用、返回完整新预检的累计次数，属于正常预约冲突                                                    |
+| `rooms_db_tx_retries`                            | 因死锁或序列化冲突重试的事务数                                                                                    |
+| `rooms_db_tx_busy`                               | 因锁等待超时、语句超时或重试用尽而失败（返回"系统繁忙"）的事务数                                                  |
+| `rooms_db_invariant_violations`                  | 数据库约束兜住的不一致（如重复批准的预约），应当一直是 0                                                          |
+| `rooms_process_*`、`rooms_nodejs_*`              | Node 进程的内存、CPU、事件循环延迟、垃圾回收                                                                      |
 
-所有指标带标签 `component="api"`。三个 `rooms_db_tx_*`、`rooms_db_invariant_*` 是进程内的累计数，api 重启后从 0 开始，多个 api 进程各算各的；告警按增量算。worker 不导出指标：它的状态看心跳、"运行状态"页和日志，worker 里出现约束兜底时只有 `error` 级日志 `database invariant violation`。
+所有指标带标签 `component="api"`。累计次数按进程统计，重启后从 0 开始，告警按增量算。worker 不导出指标，状态看心跳、“运行状态”页和日志，worker 里出现约束兜底时只有 `error` 级日志 `database invariant violation`。
+
+预约排队指标的 `stage` 包括会话查询 `session`、提交分类 `classify`、预检 `preview`、纯自动批准提交 `auto` 和含人工审批的提交 `manual`。在途已满或请求体读取超时时，`stage` 标识入口 `preview` 或 `submit`。同一请求可能经过多个阶段，端到端耗时看 HTTP 指标。若出现 `503 BUSY`，先区分入口拒绝、连接池超时和事务超时，再按[预约高峰配置](config.md#预约高峰)调整。若 `409` 增多且提前确认占用的次数也增加，应先核对热门场次是否已经约满。
 
 建议的告警：`/readyz` 失败；5xx 比例上升；p95 延迟明显变长；`rooms_db_pool_waiting` 持续大于 0；`rooms_db_invariant_violations` 大于 0（立刻查日志）；容器 `unhealthy`；后台进程没有心跳；备份日志里出错；磁盘空间不足。
 

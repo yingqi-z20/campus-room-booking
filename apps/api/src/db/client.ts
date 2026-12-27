@@ -3,6 +3,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import pg from 'pg';
+import { AppError } from '../lib/errors.ts';
 import { isInvariantViolation, mapDbError, pgCode, RETRYABLE } from './errors.ts';
 
 // Result types for hand-written SQL: dates stay ISO strings ("2026-09-07"), bigint
@@ -20,6 +21,8 @@ export interface DbLogger {
 }
 
 export interface TxOptions {
+  /** Synchronous admission check after pool checkout, before the first BEGIN only. */
+  beforeBegin?: (() => void) | undefined;
   /** lock_timeout; exceeding it yields 503 BUSY. Default 3 s (use 10 s for bulk admin work). */
   lockTimeoutMs?: number;
   statementTimeoutMs?: number;
@@ -136,13 +139,14 @@ export interface DatabaseOptions {
 export interface DbStats {
   retries: number;
   busy: number;
+  poolTimeouts: number;
   invariantViolations: number;
 }
 
 export class Database implements Queryable {
   readonly pool: pg.Pool;
   readonly orm: Orm;
-  readonly stats: DbStats = { retries: 0, busy: 0, invariantViolations: 0 };
+  readonly stats: DbStats = { retries: 0, busy: 0, poolTimeouts: 0, invariantViolations: 0 };
   private readonly log: DbLogger;
 
   constructor(options: DatabaseOptions) {
@@ -158,11 +162,63 @@ export class Database implements Queryable {
     this.orm = drizzle({ client: this.pool, casing: 'snake_case' });
   }
 
+  private poolError(err: unknown): unknown {
+    // pg-pool 3 emits a plain Error only for expiry on its checkout queue. New
+    // connection failures, SQL errors and failures at COMMIT are different cases.
+    if (
+      err instanceof Error &&
+      err.message === 'timeout exceeded when trying to connect' &&
+      !('code' in err) &&
+      !err.cause
+    ) {
+      this.stats.poolTimeouts++;
+      return new AppError('BUSY', { cause: err });
+    }
+    return err;
+  }
+
+  private async checkout(check?: () => void): Promise<pg.PoolClient> {
+    const client = await this.pool.connect().catch((err: unknown) => {
+      throw this.poolError(err);
+    });
+    try {
+      check?.();
+      return client;
+    } catch (err) {
+      client.release();
+      throw err;
+    }
+  }
+
+  /** Check admission after each checkout without adding a transaction to a single query. */
+  withCheckoutCheck(check: () => void): Queryable {
+    const query = async <T extends object>(q: SQL): Promise<T[]> => {
+      const statement = compile(q);
+      const client = await this.checkout(check);
+      // Like pool.query, discard failed connections. pg also emits socket errors on the client.
+      let discard = false;
+      const onError = () => {
+        discard = true;
+      };
+      client.on('error', onError);
+      try {
+        return (await client.query<T>(statement)).rows;
+      } catch (err) {
+        discard = true;
+        throw mapDbError(err);
+      } finally {
+        client.off('error', onError);
+        client.release(discard);
+      }
+    };
+    return { query, one: async <T extends object>(q: SQL) => (await query<T>(q))[0] };
+  }
+
   async query<T extends object>(q: SQL): Promise<T[]> {
     try {
       return (await this.pool.query<T>(compile(q))).rows;
     } catch (err) {
-      throw mapDbError(err);
+      throw mapDbError(this.poolError(err));
     }
   }
 
@@ -171,8 +227,8 @@ export class Database implements Queryable {
   }
 
   /** All queries in this read share one committed version of the data. */
-  readSnapshot<T>(read: (q: Queryable) => Promise<T>): Promise<T> {
-    return this.tx(read, { readOnly: true, isolation: 'repeatable read' });
+  readSnapshot<T>(read: (q: Queryable) => Promise<T>, beforeBegin?: () => void): Promise<T> {
+    return this.tx(read, { readOnly: true, isolation: 'repeatable read', beforeBegin });
   }
 
   /**
@@ -186,7 +242,7 @@ export class Database implements Queryable {
     const isolation =
       options.isolation === 'repeatable read' ? 'REPEATABLE READ' : 'READ COMMITTED';
     for (let attempt = 0; ; attempt++) {
-      const client = await this.pool.connect();
+      const client = await this.checkout(attempt === 0 ? options.beforeBegin : undefined);
       let discard = false;
       const tx = new Tx(client);
       let result: T;

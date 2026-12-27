@@ -115,6 +115,7 @@ openssl rand -hex 24
 | `API_PUBLISH`                                    | api 发布到宿主机的地址，默认 `127.0.0.1:3000`，给本机的反向代理用。不要改成对外的地址                                                                                                                                         |
 | `SITE_ADDRESS`、`HTTP_PUBLISH`、`HTTPS_PUBLISH`  | Caddy 的域名和端口                                                                                                                                                                                                            |
 | `DATABASE_POOL_MAX`                              | api 的数据库连接上限，默认 10。worker 的连接池取这一项和 5 之中较小的值，另有 1 个等邮件通知的监听连接                                                                                                                        |
+| `BOOKING_*`                                      | [预约预检和提交的在途、并发与等待上限](config.md#预约高峰)。按每个 api 进程计，反向代理需给较长等待和事务执行留出时间                                                                                                         |
 | `DEFAULT_LOCALE`、`LOG_LEVEL`                    | 默认语言（`zh-CN` 或 `en`）、日志级别（默认 `info`）                                                                                                                                                                          |
 
 ## 核对部署目标

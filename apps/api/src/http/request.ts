@@ -72,8 +72,8 @@ export function discardRejectedUpload(raw: IncomingMessage, maxFileBytes: number
   raw.on('data', discard).resume();
 }
 
-/** Disconnect an active multipart parser when its read fails or times out. */
-export function closeUnreadUpload(req: FastifyRequest, reply: FastifyReply): void {
+/** Stop reading a rejected body and close the connection after sending the error. */
+export function closeUnreadBody(req: FastifyRequest, reply: FastifyReply): void {
   if (req.raw.readableEnded || req.raw.destroyed) return;
   req.raw.unpipe();
   req.raw.pause();
