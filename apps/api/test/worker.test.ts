@@ -520,4 +520,22 @@ describe('system status', () => {
     const other = await signIn(t);
     expect((await other.client.post(`${API}/admin/system/mail/test`, {})).statusCode).toBe(403);
   });
+
+  it('does not suggest resending test mail when its audit write times out', async () => {
+    const { db } = t.ctx;
+    await db.query(sql`create function busy_mail_audit() returns trigger language plpgsql as $$
+      begin raise lock_not_available; end $$`);
+    await db.query(sql`create trigger busy_mail_audit before insert on audit_log
+      for each row when (new.action = 'mail.test') execute function busy_mail_audit()`);
+    try {
+      const res = await w.school.client.post(`${API}/admin/system/mail/test`, {});
+      expect(smtp.received).toHaveLength(1);
+      expect(res.statusCode).toBe(500);
+      expect(errorCode(res)).toBe('MAIL_SENT_AUDIT_FAILED');
+      expect(res.headers['retry-after']).toBeUndefined();
+    } finally {
+      await db.query(sql`drop trigger busy_mail_audit on audit_log`);
+      await db.query(sql`drop function busy_mail_audit()`);
+    }
+  });
 });

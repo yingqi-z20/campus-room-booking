@@ -37,7 +37,10 @@ export function notificationRoutes(ctx: AppContext): FastifyPluginAsyncZod {
     app.post(
       '/notifications/read',
       { schema: { body: MarkReadRequest, response: { 200: UnreadCount } } },
-      async (req) => ({ unread: await markRead(ctx.db, requireAuth(req).user.id, req.body) }),
+      async (req) => {
+        const userId = requireAuth(req).user.id;
+        return { unread: await ctx.db.tx((tx) => markRead(tx, userId, req.body)) };
+      },
     );
   };
 }

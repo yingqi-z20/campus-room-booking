@@ -17,6 +17,7 @@ export const approvals = defineMessages(
       '系统会跨页纳入所有符合条件的冲突申请。确认后，各组独立随机排序，依次批准时间不冲突的申请，驳回未中签的申请。所有组一起提交。',
     drawConfirm: '确认抽签',
     drawOffline: '确认时网络已断开，抽签未提交。请联网后重新确认。',
+    drawSessionChanged: '登录状态已变化，抽签未执行。请检查网络连接后重新确认。',
     drawChanged: '抽签名单有变化，本次未执行。请重新核对名单。',
     drawReviewed: '我已核对新名单',
     drawUnknown: '未收到抽签结果。请关闭窗口，在预约记录或操作日志中核对结果。',
@@ -64,6 +65,8 @@ export const approvals = defineMessages(
       'The list includes competing requests from all pages. Each group is shuffled separately. Requests are approved in that order if the time is still free. The rest are rejected. All groups are submitted together.',
     drawConfirm: 'Confirm draw',
     drawOffline: 'The draw was not submitted while offline. Reconnect and confirm again.',
+    drawSessionChanged:
+      'Your session changed. No draw took place. Check your connection and confirm again.',
     drawChanged: 'The list changed. No draw took place. Please review the updated list.',
     drawReviewed: 'I have reviewed the updated list',
     drawUnknown:

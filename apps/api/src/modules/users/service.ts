@@ -168,7 +168,7 @@ export async function createUser(
   ctx: AppContext,
   actor: Actor,
   input: z.output<typeof CreateUserRequest>,
-): Promise<{ id: string }> {
+): Promise<AdminUser> {
   return ctx.db.tx(async (tx) => {
     requireSchoolAdmin(await loadAccess(tx, actor.userId));
     const id = uuidv7();
@@ -182,10 +182,11 @@ export async function createUser(
       targetId: id,
       data: { username: input.username, name: input.name },
     });
+    const user = await getUser(tx, actor.userId, id);
     // The insert may have waited for someone adding the same username (a first sign-in,
     // an import), or for someone deleting the department or changing its code.
     await recheckSchoolAdmin(tx, actor.userId);
-    return { id };
+    return user;
   });
 }
 
@@ -199,7 +200,7 @@ export async function updateUser(
   id: string,
   input: z.output<typeof UpdateUserRequest>,
 ): Promise<{ user: AdminUser; withdrawn: number }> {
-  const withdrawn = await ctx.db.tx(async (tx) => {
+  return ctx.db.tx(async (tx) => {
     await lockAdminChanges(tx);
     requireSchoolAdmin(await loadAccess(tx, actor.userId));
     if (id === actor.userId && !input.enabled) throw new AppError('SELF_LOCKOUT');
@@ -275,9 +276,8 @@ export async function updateUser(
       targetId: id,
       data: { username: current.username, changed: changedFields, withdrawn: count },
     });
-    return count;
+    return { user: await getUser(tx, actor.userId, id), withdrawn: count };
   });
-  return { user: await getUser(ctx.db, actor.userId, id), withdrawn };
 }
 
 /** Replaces a person's administrator roles; the last school administrator stays. */
@@ -287,7 +287,7 @@ export async function setRoles(
   id: string,
   input: z.output<typeof SetRolesRequest>,
 ): Promise<AdminUser> {
-  await ctx.db.tx(async (tx) => {
+  return ctx.db.tx(async (tx) => {
     await lockAdminChanges(tx);
     requireSchoolAdmin(await loadAccess(tx, actor.userId));
     const user = await tx.one<{ username: string }>(
@@ -329,6 +329,6 @@ export async function setRoles(
         after: { schoolAdmin: input.schoolAdmin, departmentIds: wanted },
       },
     });
+    return getUser(tx, actor.userId, id);
   });
-  return getUser(ctx.db, actor.userId, id);
 }

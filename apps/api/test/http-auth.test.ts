@@ -141,6 +141,31 @@ describe('local sign-in', () => {
       select 1 from sessions s join users u on u.id = s.user_id where u.username = ${name}`);
     expect(rows).toHaveLength(1);
   });
+
+  it('rolls back the new session when replacing the old one returns BUSY', async () => {
+    const name = uniqueName('replace');
+    const db = t.ctx.db;
+    const userId = await seedLocalUser(db, name, PASSWORD);
+    const c = t.client();
+    await c.login(name, PASSWORD);
+    const before = c.jar.get('__Secure-rooms_session');
+    await db.query(sql`create function busy_session_delete() returns trigger language plpgsql as $$
+      begin raise lock_not_available; end $$`);
+    await db.query(sql`create trigger busy_session_delete before delete on sessions
+      for each row execute function busy_session_delete()`);
+    try {
+      const res = await c.post(`${API}/auth/login`, { username: name, password: PASSWORD });
+      expect(errorCode(res)).toBe('BUSY');
+      expect(c.jar.get('__Secure-rooms_session')).toBe(before);
+      expect(await db.query(sql`select id from sessions where user_id = ${userId}`)).toHaveLength(
+        1,
+      );
+      expect((await c.get(`${API}/auth/session`)).json<SessionResponse>().user?.id).toBe(userId);
+    } finally {
+      await db.query(sql`drop trigger busy_session_delete on sessions`);
+      await db.query(sql`drop function busy_session_delete()`);
+    }
+  });
 });
 
 describe('CSRF protection', () => {

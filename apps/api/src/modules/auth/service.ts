@@ -21,7 +21,7 @@ import {
 } from '../../lib/password.ts';
 import { audit } from '../audit/audit.ts';
 import { rateCount, rateHit, rateReset } from './rate-limit.ts';
-import { createSession, type CreatedSession } from './sessions.ts';
+import { createSession, destroySession, type CreatedSession } from './sessions.ts';
 import type { SsoProfile } from './sso.ts';
 
 export interface ClientMeta {
@@ -55,6 +55,7 @@ export async function ssoLogin(
   ctx: AppContext,
   profile: SsoProfile,
   meta: ClientMeta,
+  previousSessionId?: string,
 ): Promise<{ userId: string; session: CreatedSession }> {
   const sso = ctx.sso;
   if (!sso || sso.provider !== profile.provider) throw new AppError('SSO_STATE_INVALID');
@@ -127,6 +128,7 @@ export async function ssoLogin(
         data: { method: 'sso' },
       },
     );
+    if (previousSessionId) await destroySession(tx, previousSessionId);
     return { userId: user.id, session };
   });
 }
@@ -136,7 +138,8 @@ export async function localLogin(
   ctx: AppContext,
   input: { username: string; password: string },
   meta: ClientMeta,
-): Promise<{ userId: string; session: CreatedSession }> {
+  previousSessionId?: string,
+): Promise<{ token: string; response: SessionResponse }> {
   if (!ctx.config.auth.localEnabled) throw new AppError('LOCAL_LOGIN_DISABLED');
   const username = input.username.trim().toLowerCase();
   const userKey = `login:user:${username}`;
@@ -160,7 +163,6 @@ export async function localLogin(
     throw new AppError('LOGIN_FAILED');
   }
   if (!user.enabled) throw new AppError('ACCOUNT_DISABLED');
-  await rateReset(db, userKey);
   const rehash =
     user.password_hash && needsRehash(user.password_hash)
       ? await hashPassword(input.password)
@@ -187,7 +189,15 @@ export async function localLogin(
         data: { method: 'local' },
       },
     );
-    return { userId: user.id, session };
+    if (previousSessionId) await destroySession(tx, previousSessionId);
+    await rateReset(tx, userKey);
+    const response = await buildSessionResponse(
+      tx,
+      ctx,
+      { userId: user.id, csrfToken: session.csrfToken },
+      meta.locale,
+    );
+    return { token: session.token, response };
   });
 }
 
@@ -252,13 +262,14 @@ export async function loadSessionUser(q: Queryable, userId: string): Promise<Ses
 
 /** The signed-in user (if any) plus site facts the client needs before rendering. */
 export async function buildSessionResponse(
+  q: Queryable,
   ctx: AppContext,
   session: { userId: string; csrfToken: string } | null,
   requestLocale: Locale,
 ): Promise<SessionResponse> {
   const [user, clock] = await Promise.all([
-    session ? loadSessionUser(ctx.db, session.userId) : Promise.resolve(null),
-    ctx.db.one<{ now: Date }>(sql`select app_now() as now`),
+    session ? loadSessionUser(q, session.userId) : Promise.resolve(null),
+    q.one<{ now: Date }>(sql`select app_now() as now`),
   ]);
   const now = clock?.now ?? new Date();
   const local = zonedClock(now.getTime(), ctx.config.campusTz);
@@ -293,7 +304,7 @@ export async function updateMe(
   const userId = actor.userId;
   const prefs = input.emailPrefs ?? {};
   const phone = input.phone;
-  await ctx.db.tx(async (tx) => {
+  return ctx.db.tx(async (tx) => {
     const before = await tx.one<{ username: string; phone: string | null }>(
       sql`select username, phone from users where id = ${userId} for no key update`,
     );
@@ -314,10 +325,10 @@ export async function updateMe(
         data: { username: before.username, changed: ['phone'], self: true },
       });
     }
+    const user = await loadSessionUser(tx, userId);
+    if (!user) throw new AppError('UNAUTHENTICATED');
+    return user;
   });
-  const user = await loadSessionUser(ctx.db, userId);
-  if (!user) throw new AppError('UNAUTHENTICATED');
-  return user;
 }
 
 const PASSWORD_WINDOW_MS = 15 * 60_000;
@@ -362,6 +373,6 @@ export async function changePassword(
         targetId: auth.user.id,
       },
     );
+    await rateReset(tx, key);
   });
-  await rateReset(ctx.db, key);
 }

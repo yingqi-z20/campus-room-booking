@@ -42,6 +42,7 @@ export const zhCN = {
     SELF_LOCKOUT: '不能停用自己的账号或撤销自己的校级管理员身份',
     IMPORT_INVALID: '导入文件有 {count} 处错误，请修正后重试',
     EMAIL_MISSING: '没有可用的收件邮箱，请先在个人资料中填写邮箱或指定收件人',
+    MAIL_SENT_AUDIT_FAILED: '邮件服务器已接收测试邮件，但操作日志写入失败。无需重发。',
     RECIPIENT_NOT_ALLOWED: '收件邮箱的域名不在允许范围内（{domains}）',
     NO_BOOKABLE_ROWS: '没有可提交的场次',
     CONFLICTS_UNRESOLVED: '部分场次不可预约：请修正，或选择仅提交可用场次',

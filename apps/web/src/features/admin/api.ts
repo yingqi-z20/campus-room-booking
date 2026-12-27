@@ -30,7 +30,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import { sessionKey, useSessionClient } from '../../app/session.tsx';
-import { api } from '../../lib/api.ts';
+import { api, isApiError } from '../../lib/api.ts';
 import type { QueryValue } from '../../lib/base.ts';
 import { bookingKeys } from '../booking/api.ts';
 import { notificationKeys } from '../notifications/api.ts';
@@ -101,13 +101,19 @@ export function useLotteryPlan(ids: string[]) {
 export function useApplyLottery() {
   const changed = useBookingsChanged();
   const qc = useQueryClient();
+  const sessionClient = useSessionClient();
   return useMutation({
     // Never queue a confirmation for automatic submission on reconnect.
     networkMode: 'always',
     mutationFn: (body: LotteryApplyRequest) =>
-      api.post<LotteryResult>('/admin/bookings/lottery/apply', body),
+      api.postOnce<LotteryResult>('/admin/bookings/lottery/apply', body),
     meta: { quietErrors: true },
-    onSettled: () => {
+    onSettled: (_, error) => {
+      if (isApiError(error, 'CSRF_FAILED')) {
+        // Refresh in the background. Only another click can submit the draw.
+        void sessionClient.invalidateQueries({ queryKey: sessionKey });
+        return;
+      }
       changed();
       void qc.invalidateQueries({ queryKey: adminKeys.audit });
       void qc.invalidateQueries({ queryKey: adminKeys.stats });

@@ -39,6 +39,8 @@ export function ApprovalsPage() {
   const from = dayParam(params, 'from');
   const to = dayParam(params, 'to');
   const page = pageParam(params);
+  const query = { roomId: roomId ?? undefined, from, to, page, pageSize: PAGE_SIZE };
+  const selection = useViewSelection(JSON.stringify(query));
   const filtered = roomId !== null || from !== undefined || to !== undefined;
   // Date fields are edited here and reach the address after a pause (see useDraft).
   const fromField = useDraft(from ?? '', (v) => patch({ from: v }));
@@ -84,19 +86,27 @@ export function ApprovalsPage() {
           ) : null}
         </div>
         <ApprovalList
-          query={{ roomId: roomId ?? undefined, from, to, page, pageSize: PAGE_SIZE }}
+          query={query}
+          selection={selection}
           filtered={filtered}
           onLottery={setLottery}
           onPage={(p) => patch({ page: p === 1 ? null : String(p) })}
         />
       </Card>
-      {lottery && <LotteryDialog chosen={lottery} onClose={() => setLottery(null)} />}
+      {lottery && (
+        <LotteryDialog
+          chosen={lottery}
+          onApplied={() => selection.set([])}
+          onClose={() => setLottery(null)}
+        />
+      )}
     </>
   );
 }
 
 function ApprovalList({
   query,
+  selection,
   filtered,
   onLottery,
   onPage,
@@ -108,6 +118,7 @@ function ApprovalList({
     page: number;
     pageSize: number;
   };
+  selection: ReturnType<typeof useViewSelection>;
   filtered: boolean;
   onLottery: (chosen: ApprovalItem[]) => void;
   onPage: (page: number) => void;
@@ -116,7 +127,6 @@ function ApprovalList({
   const list = useApprovals(query);
   const decide = useDecide();
   const report = useReportResults();
-  const selection = useViewSelection(JSON.stringify(query));
   const [pending, setPending] = useState<Pending | null>(null);
 
   // A draw can remove several pages at once. Only use the refreshed count for this view.

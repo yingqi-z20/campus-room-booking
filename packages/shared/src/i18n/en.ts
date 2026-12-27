@@ -51,6 +51,8 @@ export const en: Messages = {
     IMPORT_INVALID: 'The file has {count} problems. Please fix them and try again.',
     EMAIL_MISSING:
       'There is no email address to send to. Add one to your profile or enter a recipient.',
+    MAIL_SENT_AUDIT_FAILED:
+      'The mail server accepted the test email, but the activity log could not be updated. No need to resend.',
     RECIPIENT_NOT_ALLOWED: "The recipient's domain is not allowed ({domains}).",
     NO_BOOKABLE_ROWS: 'There are no sessions to submit.',
     CONFLICTS_UNRESOLVED:

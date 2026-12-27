@@ -1,7 +1,7 @@
 import type { NotificationList } from '@rooms/shared/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from '../src/db/client.ts';
-import { API, errorCode, signIn, type SignedIn, type TestApp } from './support/app.ts';
+import { API, errorCode, lockWaiters, signIn, type SignedIn, type TestApp } from './support/app.ts';
 import { book, createBookingApp, createWorld, decide, type World } from './support/world.ts';
 
 let t: TestApp;
@@ -97,6 +97,38 @@ describe('notifications', () => {
     expect(errorCode(bad)).toBe('VALIDATION_FAILED');
     const anonymous = await t.app.inject({ method: 'GET', url: `${API}/notifications` });
     expect(anonymous.statusCode).toBe(401);
+  });
+
+  it('serializes disjoint read updates and their counts per recipient', async () => {
+    const { client, userId } = await signIn(t);
+    const other = await signIn(t);
+    const ids = [crypto.randomUUID(), crypto.randomUUID()];
+    await t.ctx.db.query(sql`
+      insert into notifications (id, op_id, user_id, type, payload)
+      select id, gen_random_uuid(), ${userId}, 'booking_approved',
+             '{"count":1,"items":[],"reason":null,"note":null,"until":null}'::jsonb
+      from unnest(${sql.param(ids)}::uuid[]) as input(id)`);
+
+    const path = `${API}/notifications/read`;
+    const holder = await t.ctx.db.pool.connect();
+    try {
+      // Pause the first update on its row. The second targets a different row but
+      // must wait for the first recipient count to commit. Other users can proceed.
+      await holder.query('begin');
+      await holder.query('select id from notifications where id = $1 for update', [ids[0]]);
+      const first = client.post(path, { ids: [ids[0]] });
+      await lockWaiters(t);
+      const second = client.post(path, { ids: [ids[1]] });
+      await lockWaiters(t, 2);
+      expect((await other.client.post(path, { all: true })).json()).toEqual({ unread: 0 });
+      await holder.query('commit');
+      expect((await first).json()).toEqual({ unread: 1 });
+      expect((await second).json()).toEqual({ unread: 0 });
+      expect((await client.get(`${API}/notifications/unread`)).json()).toEqual({ unread: 0 });
+    } finally {
+      await holder.query('rollback');
+      holder.release();
+    }
   });
 
   it('queues one e-mail digest per recipient when mail is on', async () => {

@@ -6,7 +6,6 @@ import { AppError } from '../../lib/errors.ts';
 import { assertRoomAccess, roomPredicate } from '../access/access.ts';
 import { audit } from '../audit/audit.ts';
 import { photoUrls, storePhotoUpload } from '../files/photos.ts';
-import { loadGallery } from './queries.ts';
 
 async function assertEditable(ctx: AppContext, actor: Actor, roomId: string) {
   const room = await ctx.db.one<{ allowed: boolean }>(sql`
@@ -140,7 +139,7 @@ export async function orderGallery(
       data: { fileIds },
     });
   });
-  return { gallery: await loadGallery(ctx.db, roomId) };
+  return { gallery: fileIds.map(photoUrls) };
 }
 
 /** Replaces the room photo. Files are written first; the database row makes them live. */

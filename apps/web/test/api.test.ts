@@ -51,6 +51,21 @@ describe('api', () => {
     expect(onSignedOut).toHaveBeenCalledOnce();
   });
 
+  it('still retries ordinary writes once with the refreshed token for the same user', async () => {
+    setApiSession('applicant', 'old-token');
+    const refreshSession = vi.fn(async () => setApiSession('applicant', 'new-token'));
+    configureApi({ refreshSession, onSignedOut: vi.fn() });
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ error: { code: 'CSRF_FAILED' } }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+
+    await expect(api.post('/bookings', {})).resolves.toEqual({ ok: true });
+    expect(refreshSession).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1]?.[1]?.headers).toMatchObject({ 'x-csrf-token': 'new-token' });
+  });
+
   it.each(['another-user', null])(
     'stops a write when refresh changes its owner to %s',
     async (nextUser) => {

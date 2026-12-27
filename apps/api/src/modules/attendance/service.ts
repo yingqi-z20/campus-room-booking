@@ -233,7 +233,7 @@ export async function checkIn(
   bookingId: string,
   token: string | null,
 ): Promise<BookingOut> {
-  await ctx.db.tx(async (tx) => {
+  return ctx.db.tx(async (tx) => {
     await lockUsers(tx, [actor.userId]);
     const t = await tx.one<Target>(sql`
       select ${TARGET_COLUMNS} from bookings b join rooms r on r.id = b.room_id
@@ -242,8 +242,8 @@ export async function checkIn(
     const now = await tx.now();
     assertCheckinOpen(t, now, token);
     await checkInTarget(ctx, tx, actor, t, now);
+    return getBooking(tx, actor.userId, bookingId);
   });
-  return getBooking(ctx.db, actor.userId, bookingId);
 }
 
 /** Check-in from the room's QR code: the applicant's booking whose window is open. */
@@ -253,25 +253,28 @@ export async function checkInAtRoom(
   roomId: string,
   token: string,
 ): Promise<BookingOut> {
-  const bookingId = await ctx.db.tx(async (tx) => {
+  return ctx.db.tx(async (tx) => {
     await lockUsers(tx, [actor.userId]);
     const room = await tx.one<{ qr_token: string }>(
       sql`select qr_token from rooms where id = ${roomId}`,
     );
     if (!room || !safeEqual(token, room.qr_token)) throw new AppError('CHECKIN_TOKEN_INVALID');
     const now = await tx.now();
-    const open = await tx.query<Target>(sql`
-      select ${TARGET_COLUMNS} from bookings b join rooms r on r.id = b.room_id
-      where b.user_id = ${actor.userId} and b.room_id = ${roomId} and b.status = 'approved'
-        and b.checkin_mode <> 'none' and b.checkin_opens_at <= ${now}
-        and b.checkin_closes_at > ${now}
-      order by b.starts_at, b.id for no key update of b`);
-    const t = open.find((b) => b.attendance !== 'checked_in') ?? open[0];
+    // Lock in the same ID order as a draw, then prefer the earliest unchecked session.
+    const t = await tx.one<Target>(sql`
+      select * from (
+        select ${TARGET_COLUMNS}, b.starts_at from bookings b join rooms r on r.id = b.room_id
+        where b.user_id = ${actor.userId} and b.room_id = ${roomId} and b.status = 'approved'
+          and b.checkin_mode <> 'none' and b.checkin_opens_at <= ${now}
+          and b.checkin_closes_at > ${now}
+        order by b.id for no key update of b
+      ) as locked
+      order by (attendance = 'checked_in'), starts_at, id limit 1`);
     if (!t) throw new AppError('CHECKIN_NO_BOOKING');
     await checkInTarget(ctx, tx, actor, t, now);
-    return t.id;
+    // A retry after a committed scan could check in the next session.
+    return getBooking(tx, actor.userId, t.id);
   });
-  return getBooking(ctx.db, actor.userId, bookingId);
 }
 
 // ---------------------------------------------------------------------------
@@ -512,7 +515,7 @@ export async function restrictUser(
   actor: Actor,
   input: z.output<typeof RestrictRequest>,
 ): Promise<Restriction> {
-  const id = await ctx.db.tx(async (tx) => {
+  return ctx.db.tx(async (tx) => {
     requireSchoolAdmin(await loadAccess(tx, actor.userId));
     const user = await tx.one<{ id: string }>(
       sql`select id from users where id = ${input.userId} for no key update`,
@@ -540,11 +543,11 @@ export async function restrictUser(
         until: endsAt.toISOString(),
       },
     ]);
+    const restriction = await restrictionById(tx, restrictionId);
     // Locking the person and queueing e-mail may have waited for other changes.
     await recheckSchoolAdmin(tx, actor.userId);
-    return restrictionId;
+    return restriction;
   });
-  return restrictionById(ctx.db, id);
 }
 
 /** Lifts a restriction in force (school administrators). */
@@ -554,7 +557,7 @@ export async function liftRestriction(
   id: string,
   note: string,
 ): Promise<Restriction> {
-  await ctx.db.tx(async (tx) => {
+  return ctx.db.tx(async (tx) => {
     requireSchoolAdmin(await loadAccess(tx, actor.userId));
     const owner = await tx.one<{ user_id: string }>(
       sql`select user_id from booking_restrictions where id = ${id}`,
@@ -577,10 +580,11 @@ export async function liftRestriction(
     await notify(tx, { mail: ctx.config.mail.enabled }, uuidv7(), [
       { userId: owner.user_id, type: 'restriction_lifted', reason: 'manual', note },
     ]);
+    const restriction = await restrictionById(tx, id);
     // Locking the person and queueing e-mail may have waited for other changes.
     await recheckSchoolAdmin(tx, actor.userId);
+    return restriction;
   });
-  return restrictionById(ctx.db, id);
 }
 
 /** Attendance standing of one person (themselves, or for school administrators). */

@@ -149,7 +149,7 @@ export async function updateRoom(
   id: string,
   input: z.output<typeof UpdateRoomRequest>,
 ): Promise<{ room: AdminRoomDetail; impact: Impact }> {
-  const impact = await ctx.db.tx(async (tx) => {
+  return ctx.db.tx(async (tx) => {
     const current = await tx.one<LockedRoom>(sql`
       select department_id, revision, enabled, code, name, capacity
       from rooms where id = ${id} for no key update`);
@@ -226,11 +226,11 @@ export async function updateRoom(
       departmentId: input.departmentId,
       data: { code: input.code, name: input.name, changed: changedFields, ...result },
     });
+    const room = await getAdminRoom(tx, ctx, actor.userId, id);
     // Closing the upcoming bookings and queueing e-mail may have waited for other locks.
     await assertAdministers(tx, actor.userId, departments);
-    return result;
+    return { room, impact: result };
   });
-  return { room: await getAdminRoom(ctx.db, ctx, actor.userId, id), impact };
 }
 
 const RULE_COLUMNS: Record<keyof RoomRules, string> = {

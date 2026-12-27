@@ -42,6 +42,23 @@ function compile(q: SQL): { text: string; values: unknown[] } {
   return { text, values: params };
 }
 
+// pg-pool removes its idle error listener at checkout. A socket failure rejects
+// the active query AND emits an error on the client, including during rollback.
+function guardClient(client: pg.PoolClient) {
+  let broken = false;
+  const onError = () => {
+    broken = true;
+  };
+  client.on('error', onError);
+  return {
+    client,
+    release: (discard = false) => {
+      client.off('error', onError);
+      client.release(broken || discard);
+    },
+  };
+}
+
 /** A transaction on one connection; exposes both raw SQL and the Drizzle builder. */
 export class Tx implements Queryable {
   readonly orm: Orm;
@@ -177,15 +194,21 @@ export class Database implements Queryable {
     return err;
   }
 
-  private async checkout(check?: () => void): Promise<pg.PoolClient> {
-    const client = await this.pool.connect().catch((err: unknown) => {
+  private async checkout(check?: () => void) {
+    // Install the listener in the checkout callback, before yielding to another event.
+    const connection = await new Promise<ReturnType<typeof guardClient>>((resolve, reject) => {
+      this.pool.connect((err, client) => {
+        if (err || !client) reject(err ?? new Error('Pool returned no client'));
+        else resolve(guardClient(client));
+      });
+    }).catch((err: unknown) => {
       throw this.poolError(err);
     });
     try {
       check?.();
-      return client;
+      return connection;
     } catch (err) {
-      client.release();
+      connection.release();
       throw err;
     }
   }
@@ -194,21 +217,16 @@ export class Database implements Queryable {
   withCheckoutCheck(check: () => void): Queryable {
     const query = async <T extends object>(q: SQL): Promise<T[]> => {
       const statement = compile(q);
-      const client = await this.checkout(check);
-      // Like pool.query, discard failed connections. pg also emits socket errors on the client.
+      const { client, release } = await this.checkout(check);
+      // Like pool.query, discard the connection on any query failure.
       let discard = false;
-      const onError = () => {
-        discard = true;
-      };
-      client.on('error', onError);
       try {
         return (await client.query<T>(statement)).rows;
       } catch (err) {
         discard = true;
         throw mapDbError(err);
       } finally {
-        client.off('error', onError);
-        client.release(discard);
+        release(discard);
       }
     };
     return { query, one: async <T extends object>(q: SQL) => (await query<T>(q))[0] };
@@ -242,7 +260,9 @@ export class Database implements Queryable {
     const isolation =
       options.isolation === 'repeatable read' ? 'REPEATABLE READ' : 'READ COMMITTED';
     for (let attempt = 0; ; attempt++) {
-      const client = await this.checkout(attempt === 0 ? options.beforeBegin : undefined);
+      const { client, release } = await this.checkout(
+        attempt === 0 ? options.beforeBegin : undefined,
+      );
       let discard = false;
       const tx = new Tx(client);
       let result: T;
@@ -265,7 +285,7 @@ export class Database implements Queryable {
         } catch {
           discard = true;
         }
-        client.release(discard);
+        release(discard);
         const code = pgCode(err);
         if (code && RETRYABLE.has(code) && attempt < retries) {
           this.stats.retries++;
@@ -282,7 +302,7 @@ export class Database implements Queryable {
           this.stats.busy++;
         throw mapped;
       }
-      client.release();
+      release();
       // PostgreSQL replies to COMMIT with ROLLBACK if the callback swallowed a statement error.
       if (command !== 'COMMIT') throw new Error(`Transaction failed to commit (${command})`);
       tx.runAfterCommit(this.log);

@@ -62,14 +62,10 @@ export interface RequestOptions {
   query?: Record<string, QueryValue>;
   signal?: AbortSignal;
   accept?: string;
+  retryOnCsrf?: boolean;
 }
 
-async function request(
-  method: Method,
-  url: string,
-  options: RequestOptions,
-  retried = false,
-): Promise<Response> {
+async function request(method: Method, url: string, options: RequestOptions): Promise<Response> {
   const userId = sessionUserId;
   const headers: Record<string, string> = { accept: options.accept ?? 'application/json' };
   let body: BodyInit | undefined;
@@ -109,9 +105,9 @@ async function request(
   // The session read is itself the recovery request. Let its caller handle a gateway error.
   if (method === 'GET' && url === apiUrl(SESSION_PATH, options.query)) throw failure;
   // A stale page (new session, rotated token): fetch a fresh token once and retry.
-  if (failure.code === 'CSRF_FAILED' && !retried && refreshSession) {
+  if (failure.code === 'CSRF_FAILED' && options.retryOnCsrf !== false && refreshSession) {
     await refreshSession();
-    if (userId === sessionUserId) return request(method, url, options, true);
+    if (userId === sessionUserId) return request(method, url, { ...options, retryOnCsrf: false });
   }
   if (failure.code === 'UNAUTHENTICATED') onSignedOut?.();
   throw failure;
@@ -132,6 +128,8 @@ export const api = {
     query?: Record<string, QueryValue>,
     signal?: AbortSignal,
   ) => send<T>('POST', path, { body, query, signal }),
+  /** Return a CSRF rejection directly so the caller can ask for a fresh confirmation. */
+  postOnce: <T>(path: string, body: unknown) => send<T>('POST', path, { body, retryOnCsrf: false }),
   put: <T>(path: string, body?: unknown) => send<T>('PUT', path, { body }),
   patch: <T>(path: string, body?: unknown) => send<T>('PATCH', path, { body }),
   del: <T>(path: string) => send<T>('DELETE', path, {}),

@@ -19,9 +19,11 @@ import { useApplyLottery, useLotteryPlan } from './api.ts';
 
 export function LotteryDialog({
   chosen,
+  onApplied,
   onClose,
 }: {
   chosen: ApprovalItem[];
+  onApplied: () => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
@@ -60,6 +62,7 @@ export function LotteryDialog({
     apply.mutate(
       { ids, token: preview.data.token },
       {
+        onSuccess: onApplied,
         onError: (err) => {
           if (isApiError(err, 'STALE_PLAN')) {
             // A second click from the original confirmation must not accept a new roster.
@@ -115,6 +118,8 @@ export function LotteryDialog({
           {stale ? <Notice tone="warm">{t('approvals.drawChanged')}</Notice> : null}
           {offline ? (
             <Notice tone="warm">{t('approvals.drawOffline')}</Notice>
+          ) : isApiError(apply.error, 'CSRF_FAILED') ? (
+            <Notice tone="warm">{t('approvals.drawSessionChanged')}</Notice>
           ) : apply.isError && !stale ? (
             <Notice tone="danger">
               {uncertain ? t('approvals.drawUnknown') : errorMessage(apply.error)}

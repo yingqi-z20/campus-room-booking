@@ -54,6 +54,8 @@ export const ERROR_STATUS = {
   IMPORT_INVALID: 400,
   /** No address to send a test e-mail to. */
   EMAIL_MISSING: 409,
+  /** SMTP accepted the test message. Retrying would send another copy. */
+  MAIL_SENT_AUDIT_FAILED: 500,
   /** The recipient's domain is outside MAIL_RECIPIENT_DOMAINS. */
   RECIPIENT_NOT_ALLOWED: 409,
 

@@ -203,6 +203,11 @@ export async function sendTestMail(
   } finally {
     mailer.close();
   }
-  await audit(ctx.db, actor, { action: 'mail.test', targetType: 'email', data: { to } });
+  // SMTP has already accepted the message. A busy audit connection must not invite a resend.
+  try {
+    await audit(ctx.db, actor, { action: 'mail.test', targetType: 'email', data: { to } });
+  } catch (cause) {
+    throw new AppError('MAIL_SENT_AUDIT_FAILED', { cause });
+  }
   return { to };
 }

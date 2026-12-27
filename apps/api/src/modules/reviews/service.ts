@@ -84,7 +84,7 @@ export async function saveReview(
     | (z.output<typeof ReviewInput> & { method: 'PUT' })
     | (z.output<typeof ReviewPatch> & { method: 'PATCH' }),
 ) {
-  await ctx.db.tx(async (tx) => {
+  return ctx.db.tx(async (tx) => {
     const b = await reviewableBooking(tx, actor.userId, bookingId, true);
     if (input.editAttempt) {
       // A retry can reach the booking lock before the request whose response was lost.
@@ -96,12 +96,13 @@ export async function saveReview(
         on conflict (booking_id, editor_id) do update set sequence = excluded.sequence
         where review_edit_attempts.sequence < excluded.sequence`);
       if (!advanced) {
-        const { review } = await getBooking(tx, actor.userId, bookingId);
+        const booking = await getBooking(tx, actor.userId, bookingId);
+        const { review } = booking;
         if (!review) throw new AppError('NOT_FOUND', { data: { reviewDeleted: true } });
         if (input.method === 'PUT' && input.createOnly) {
           throw new AppError('CONFLICT', { data: review });
         }
-        return;
+        return booking;
       }
     }
     const write =
@@ -140,8 +141,8 @@ export async function saveReview(
       departmentId: b.department_id,
       data: { score: saved.score, ...photoChange },
     });
+    return getBooking(tx, actor.userId, bookingId);
   });
-  return getBooking(ctx.db, actor.userId, bookingId);
 }
 
 /**
@@ -314,7 +315,7 @@ export async function moderateReview(
   bookingId: string,
   input: z.output<typeof ModerateRequest>,
 ): Promise<AdminReview> {
-  await ctx.db.tx(async (tx) => {
+  return ctx.db.tx(async (tx) => {
     const room = await tx.one<{ id: string; department_id: string }>(sql`
       select r.id, r.department_id from rooms r join reviews v on v.room_id = r.id
       where v.booking_id = ${bookingId} for share of r`);
@@ -333,9 +334,9 @@ export async function moderateReview(
       departmentId: room.department_id,
       data: { note: input.note },
     });
+    const row = await tx.one<AdminRow>(sql`${ADMIN_SELECT} where v.booking_id = ${bookingId}`);
+    if (!row) throw new AppError('NOT_FOUND');
     await recheckRoomAccess(tx, actor.userId, [room.id], 'manage');
+    return toAdmin(row);
   });
-  const row = await ctx.db.one<AdminRow>(sql`${ADMIN_SELECT} where v.booking_id = ${bookingId}`);
-  if (!row) throw new AppError('NOT_FOUND');
-  return toAdmin(row);
 }

@@ -32,9 +32,8 @@ export function userRoutes(ctx: AppContext): FastifyPluginAsyncZod {
       '/admin/users',
       { schema: { body: CreateUserRequest, response: { 201: AdminUser } } },
       async (req, reply) => {
-        const actor = actorOf(req);
-        const { id } = await createUser(ctx, actor, req.body);
-        return reply.code(201).send(await getUser(ctx.db, actor.userId, id));
+        const user = await createUser(ctx, actorOf(req), req.body);
+        return reply.code(201).send(user);
       },
     );
     app.get(

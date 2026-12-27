@@ -7,7 +7,7 @@ import {
   type NotificationQuery,
 } from '@rooms/shared/contracts';
 import type { z } from 'zod';
-import { sql, type Queryable } from '../../db/client.ts';
+import { sql, type Queryable, type Tx } from '../../db/client.ts';
 import { beforeCursor, cursorTimestamp, encodeCursor } from '../../lib/cursor.ts';
 import { AppError } from '../../lib/errors.ts';
 
@@ -84,13 +84,17 @@ export async function notificationMailStatus(q: Queryable, userId: string, id: s
 
 /** Marks some or all notifications read; returns the remaining unread count. */
 export async function markRead(
-  q: Queryable,
+  tx: Tx,
   userId: string,
   input: z.output<typeof MarkReadRequest>,
 ): Promise<number> {
-  await q.query(sql`
+  // Even disjoint sets of notifications share a count. Serialize this user's read
+  // updates through commit without taking the user row lock used by bookings.
+  const key = `notifications:read:${userId}`;
+  await tx.query(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+  await tx.query(sql`
     update notifications set read_at = app_now()
     where user_id = ${userId} and read_at is null
       ${input.ids ? sql`and id = any(${sql.param(input.ids)}::uuid[])` : sql``}`);
-  return unreadCount(q, userId);
+  return unreadCount(tx, userId);
 }

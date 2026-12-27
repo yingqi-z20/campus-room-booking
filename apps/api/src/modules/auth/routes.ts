@@ -100,7 +100,7 @@ export function authRoutes(ctx: AppContext): FastifyPluginAsyncZod {
         const session = req.auth
           ? { userId: req.auth.user.id, csrfToken: req.auth.session.csrfToken }
           : null;
-        return buildSessionResponse(ctx, session, req.locale);
+        return buildSessionResponse(ctx.db, ctx, session, req.locale);
       },
     );
 
@@ -111,10 +111,14 @@ export function authRoutes(ctx: AppContext): FastifyPluginAsyncZod {
         config: { csrfExempt: true, rateLimit: { max: 20, timeWindow: 60_000 } },
       },
       async (req, reply) => {
-        const { userId, session } = await localLogin(ctx, req.body, clientMeta(req));
-        if (req.auth) await destroySession(ctx.db, req.auth.session.id);
-        setSessionCookie(ctx, reply, session.token);
-        return buildSessionResponse(ctx, { userId, csrfToken: session.csrfToken }, req.locale);
+        const { token, response } = await localLogin(
+          ctx,
+          req.body,
+          clientMeta(req),
+          req.auth?.session.id,
+        );
+        setSessionCookie(ctx, reply, token);
+        return response;
       },
     );
 
@@ -201,8 +205,7 @@ export function authRoutes(ctx: AppContext): FastifyPluginAsyncZod {
           } catch (err) {
             throw isAppError(err) ? err : new AppError('SSO_FAILED', { cause: err });
           }
-          const { session } = await ssoLogin(ctx, profile, clientMeta(req));
-          if (req.auth) await destroySession(ctx.db, req.auth.session.id);
+          const { session } = await ssoLogin(ctx, profile, clientMeta(req), req.auth?.session.id);
           setSessionCookie(ctx, reply, session.token);
           return await reply.redirect(pending.return_to);
         } catch (err) {

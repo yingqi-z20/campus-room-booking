@@ -2,15 +2,16 @@ import type {
   AttendanceRecord,
   BookingOut,
   ItemResults,
+  LotteryPlan,
   Restriction,
   RestrictionPage,
   SessionResponse,
   StatsResponse,
 } from '@rooms/shared/contracts';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { sql } from '../src/db/client.ts';
-import { scanNoShows } from '../src/modules/attendance/service.ts';
-import { API, errorCode, signIn, type SignedIn, type TestApp } from './support/app.ts';
+import { Database, sql } from '../src/db/client.ts';
+import { checkInAtRoom, restrictUser, scanNoShows } from '../src/modules/attendance/service.ts';
+import { API, errorCode, lockWaiters, signIn, type SignedIn, type TestApp } from './support/app.ts';
 import {
   book,
   createBookingApp,
@@ -61,7 +62,98 @@ async function qrToken(roomId: string): Promise<string> {
   return row?.qr_token ?? '';
 }
 
+it('returns the scan and restriction results even if the pool fills at commit', async () => {
+  const user = await signIn(t);
+  const room = await w.room({ checkin: { mode: 'qr', openBefore: 120 } });
+  const first = await approved(user, room, '2026-12-09', 480, 570);
+  await approved(user, room, '2026-12-09', 570, 660);
+  await t.tdb.setClock('2026-12-08T23:50:00Z');
+  const token = await qrToken(room);
+  const db = new Database({
+    url: t.tdb.url,
+    max: 1,
+    applicationName: 'attendance',
+    log: t.ctx.log,
+  });
+  const ctx = { ...t.ctx, db };
+  const actor = (who: SignedIn) =>
+    ({ userId: who.userId, ip: who.client.ip, requestId: 'write', locale: 'zh-CN' }) as const;
+  // Queue another checkout behind the transaction. A result fetched after commit would time out.
+  async function underLoad<T>(write: () => Promise<T>) {
+    const result = write();
+    const queued = db.pool.connect();
+    try {
+      return await result;
+    } finally {
+      (await queued).release();
+    }
+  }
+  try {
+    await db.query(sql`select 1`);
+    db.pool.options.connectionTimeoutMillis = 1000;
+    const checked = await underLoad(() => checkInAtRoom(ctx, actor(user), room, token));
+    expect(checked.id).toBe(first);
+    expect(checked.checkin.attendance).toBe('checked_in');
+    const restriction = await underLoad(() =>
+      restrictUser(ctx, actor(w.school), { userId: user.userId, days: 3, note: '违规转借' }),
+    );
+    expect(restriction.active).toBe(true);
+    expect(
+      await db.query(sql`select id from booking_restrictions where user_id = ${user.userId}`),
+    ).toEqual([{ id: restriction.id }]);
+    expect(
+      (await notificationsOf(t, user.userId)).filter((n) => n.type === 'restriction_applied'),
+    ).toHaveLength(1);
+    expect(db.stats.poolTimeouts).toBe(0);
+  } finally {
+    await db.close();
+  }
+});
+
 describe('check-in', () => {
+  it('locks overlapping check-in windows in the same order as a concurrent draw', async () => {
+    const roomId = await w.room({ checkin: { mode: 'qr', openBefore: 120 } });
+    const user = await signIn(t);
+    const other = await signIn(t);
+    const day = '2026-12-09';
+    const later = await approved(user, roomId, day, 570, 660);
+    const middle = await book(other.client, [{ roomId, day, start: 930, end: 1020 }]);
+    const earlier = await approved(user, roomId, day, 480, 570);
+    const afternoon = [{ roomId, day, start: 840, end: 930 }];
+    const { bookingIds: ids } = await book(user.client, afternoon);
+    await book(other.client, afternoon);
+    await t.tdb.setClock('2026-12-08T23:50:00Z');
+    const path = `${API}/admin/bookings/lottery`;
+    const plan = await w.school.client.post(`${path}/plan`, { ids });
+    const { token } = plan.json<LotteryPlan>();
+    const qr = await qrToken(roomId);
+    const retries = t.ctx.db.stats.retries;
+    const holder = await t.ctx.db.pool.connect();
+    try {
+      // Pause the draw between the two morning IDs. It owns "later" already.
+      await holder.query('begin');
+      await holder.query(
+        'select id from bookings where id = $1 for no key update',
+        middle.bookingIds,
+      );
+      const draw = w.school.client.post(`${path}/apply`, { ids, token });
+      await lockWaiters(t);
+      const scan = user.client.post(`${API}/checkin`, { roomId, token: qr });
+      await lockWaiters(t, 2);
+      await holder.query('commit');
+      const [result, checked] = await Promise.all([draw, scan]);
+      expect(result.statusCode, result.body).toBe(200);
+      expect(checked.json<BookingOut>().id).toBe(earlier);
+      expect(t.ctx.db.stats.retries).toBe(retries);
+      expect(await t.ctx.db.one(sql`select attendance from bookings where id = ${later}`)).toEqual({
+        attendance: 'expected',
+      });
+    } finally {
+      await holder.query('rollback');
+      holder.release();
+    }
+  });
+
   it('matches open app check-ins chronologically, one per scan, and prevents withdrawal after check-in', async () => {
     const roomId = await w.room({ checkin: { mode: 'app', openBefore: 120 } });
     const user = await signIn(t);
@@ -69,7 +161,7 @@ describe('check-in', () => {
     const earlier = await approved(user, roomId, '2026-12-09', 480, 570);
     await t.tdb.setClock('2026-12-08T23:50:00Z');
     const token = await qrToken(roomId);
-    for (const id of [earlier, later]) {
+    for (const id of [earlier, later, earlier]) {
       const scan = await user.client.post(`${API}/checkin`, { roomId, token });
       expect(scan.json<BookingOut>()).toMatchObject({
         id,

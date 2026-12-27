@@ -204,6 +204,27 @@ describe('append-only and immutable tables', () => {
 });
 
 describe('transactions', () => {
+  it('rejects a snapshot and discards its client on a socket error during a read', async () => {
+    const reset = new Error('snapshot connection reset');
+    const release = vi.fn();
+    let reader: pg.PoolClient;
+    t.db.pool.once('acquire', (client: pg.PoolClient) => {
+      reader = client;
+    });
+    t.db.pool.once('release', release);
+    const snapshot = t.db.readSnapshot((q) => {
+      const pending = q.one(sql`select pg_sleep(0.1)`);
+      // Tx queues the query in the preceding microtask. Exercise pg's real error event.
+      queueMicrotask(() => reader.connection.stream.destroy(reset));
+      return pending;
+    });
+    await expect(snapshot).rejects.toBe(reset);
+    expect(release).toHaveBeenCalledWith(true, expect.anything());
+    await expect(t.db.readSnapshot((q) => q.one(sql`select 1 as value`))).resolves.toEqual({
+      value: 1,
+    });
+  });
+
   it('rejects queued reads when a snapshot fails before returning the connection', async () => {
     const queued: Promise<unknown>[] = [];
     const snapshot = t.db.readSnapshot((q) => {

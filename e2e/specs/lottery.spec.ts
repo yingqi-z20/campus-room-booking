@@ -65,6 +65,47 @@ test('does not queue an offline draw for automatic submission on reconnect', asy
   expect(submissions).toBe(1);
 });
 
+test('refreshes a stale session on reconnect without replaying the draw', async ({
+  page,
+  context,
+  signIn,
+  db,
+  today,
+}) => {
+  await signIn('demo.teacher');
+  const { dialog, confirm } = await openSingleGroup(
+    page,
+    db,
+    addDays(today, 71 + test.info().retry * 7),
+  );
+  let submissions = 0;
+  page.on('request', (request) => {
+    if (request.url().endsWith('/admin/bookings/lottery/apply')) submissions++;
+  });
+  await page.route(
+    '**/admin/bookings/lottery/apply',
+    async (route) => {
+      // The click was online, but the session refresh must wait for reconnection.
+      await context.setOffline(true);
+      await page.waitForFunction(() => !navigator.onLine);
+      await route.fulfill({ status: 403, json: { error: { code: 'CSRF_FAILED' } } });
+    },
+    { times: 1 },
+  );
+  await confirm.click();
+  await expect(dialog.getByText(/登录状态已变化，抽签未执行/)).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '取消' })).toBeEnabled();
+
+  const refreshed = page.waitForResponse('**/api/v1/auth/session');
+  await context.setOffline(false);
+  expect((await refreshed).status()).toBe(200);
+  await expect(confirm).toBeEnabled();
+  expect(submissions).toBe(1);
+  await confirm.click();
+  await expect(dialog.getByText('已批准 1 份，未中签 1 份')).toBeVisible();
+  expect(submissions).toBe(2);
+});
+
 test('keeps the preview available for manual retry after a BUSY response', async ({
   page,
   signIn,
@@ -87,6 +128,43 @@ test('keeps the preview available for manual retry after a BUSY response', async
   await expect(dialog.getByText('共 1 组，2 份申请参与抽签')).toBeVisible();
   await confirm.click();
   await expect(dialog.getByText('已批准 1 份，未中签 1 份')).toBeVisible();
+});
+
+test('clears skipped selections only after the draw succeeds', async ({
+  page,
+  signIn,
+  db,
+  today,
+}) => {
+  const room = await db.room('KJ-402');
+  const day = addDays(today, 85 + test.info().retry * 7);
+  const add = requestsFor(db, room.id, day);
+  await add(1, 480);
+  await add(2, 480);
+  await add(1, 810);
+  await signIn('demo.teacher');
+  await page.goto(`admin/approvals?roomId=${room.id}&from=${day}&to=${day}`);
+  const competing = page.getByRole('checkbox', { name: /选择 KJ-402 .*08:00.*王同学/ });
+  const skipped = page.getByRole('checkbox', { name: /选择 KJ-402 .*13:30.*王同学/ });
+  await competing.check();
+  await skipped.check();
+  const draw = page.getByRole('button', { name: '随机抽签' });
+  await draw.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText(/本次跳过/)).toBeVisible();
+  await dialog.getByRole('button', { name: '取消' }).click();
+  await expect(competing).toBeChecked();
+  await expect(skipped).toBeChecked();
+
+  await draw.click();
+  await dialog.getByRole('button', { name: '确认抽签' }).click();
+  await expect(dialog.getByText('已批准 1 份，未中签 1 份')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(competing).toHaveCount(0);
+  await expect(skipped).toBeVisible();
+  await expect(skipped).not.toBeChecked();
+  await expect(page.getByRole('button', { name: '批准所选' })).toHaveCount(0);
 });
 
 test('reviews the whole lottery again when one group changes and submits both together', async ({
